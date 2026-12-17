@@ -5,6 +5,7 @@ decoders are the chip's, as in ymfm / MAME, so a round trip shows what the YM261
 
   encode_a(pcm) -> bytes           ADPCM-A at 18,518.5 Hz (8 MHz / 432), 12-bit accumulator
   encode_b(pcm, rate_hz) -> (bytes, delta_n)   ADPCM-B at rate_hz, 16-bit accumulator
+  encode_b_state(pcm, state) -> (nibbles, state)   the same in pieces, from a decoder state
   decode_a(data) / decode_b(data, delta_n) -> int16 samples
   resample(pcm, src_hz, dst_hz)    Hann-windowed sinc, 32 taps per side at the lower rate
   pack_blocks(data)                pad to whole 256-byte blocks (the chips address in those)
@@ -19,7 +20,9 @@ YM_CLOCK = 8_000_000
 RATE_A = YM_CLOCK / 432          # ADPCM-A: fixed 18.5 kHz
 RATE_B_BASE = YM_CLOCK / 144     # ADPCM-B: delta-N / 65536 of this
 PAD_NIBBLES = 0x08               # odd-length streams end on this nibble (-1 step)
-VROM_SIZE = 0x400000
+# The V-ROM: the stand-in set's V total (tools/mkstandin.py V_TOTAL, lastblad's four 4 MB V files;
+# v1.10 Plan 4 Task 3), the cart's V1 the same (tools/mkcart.py V1_SIZE)
+VROM_SIZE = 0x1000000
 
 A_STEPS = [16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
            130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
@@ -93,7 +96,17 @@ def encode_b(pcm, rate_hz):
     """16-bit samples at rate_hz -> (ADPCM-B bytes, delta_n). The caller picks rate_hz (22,000
     nominal) and resamples to it; for a loop, rate_hz is adjusted so the loop is whole 512-sample
     blocks (rate = blocks * 512 / loop seconds), and delta_n follows that rate."""
-    acc, step, out = 0, B_STEP_MIN, []
+    nibbles, _ = encode_b_state(pcm)
+    return _nibbles_to_bytes(nibbles), round(rate_hz / RATE_B_BASE * 65536)
+
+
+def encode_b_state(pcm, state=(0, B_STEP_MIN)):
+    """16-bit samples -> (nibbles, (accumulator, step) after them), encoding from the decoder state
+    `state` (the chip's start state by default): encode_b in pieces. A piece that follows another
+    gives the nibbles encode_b would for the two together (the state is the encoder's whole
+    memory); join them before packing (an odd count pads at the end)."""
+    acc, step = state
+    out = []
     for v in np.clip(np.round(np.asarray(pcm, dtype=np.float64)), -32768, 32767).astype(int).tolist():
         diff = v - acc
         m = min(7, max(0, int(round((abs(diff) * 8 / step - 1) / 2))))
@@ -108,7 +121,7 @@ def encode_b(pcm, rate_hz):
         _, n, acc = best
         step = max(B_STEP_MIN, min(B_STEP_MAX, step * B_SCALE[n & 7] // 64))
         out.append(n)
-    return _nibbles_to_bytes(out), round(rate_hz / RATE_B_BASE * 65536)
+    return out, (acc, step)
 
 
 def decode_b(data, delta_n):

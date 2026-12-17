@@ -1,16 +1,30 @@
 {
+ "files": {
+  "effects.wav": "42a92556379e99f1d4db7ea0d77b5625f36d7f34",
+  "meta.json": "56d18d26cb8d6cc2e861f423729d5c72a8bf450e",
+  "tune_03.wav": "0d6aae12528bc1fc40a5acab8c0e15049b6a59a6",
+  "tune_04.wav": "f20b30b43929881bbaaf8e9066a8485c97428470",
+  "tune_11.wav": "cb9fd1206f1dcdd9be2588f4a09c32bfeade6d24",
+  "tune_12.wav": "8bcd94b76e68d96325ee80ed99f7e6a36508e4cd",
+  "tune_13.wav": "7532e751d6d2098c99cf5b77daf78bbca6e0d9fd",
+  "tune_14.wav": "ec9c4b492d7a1fec1911697092847e16a4ee4084",
+  "tune_15.wav": "6908c319e30cacff160ec46483f08268a65e589a",
+  "tune_16.wav": "a5cd5050ecca4b97b71b01a99d35e802f12b61f9",
+  "tune_17.wav": "2520bb843de0fbbdabc352a36222293c6cfe70b8",
+  "tune_18.wav": "5f7f58da61254e81df170352bd94e3c81bb3fe43",
+  "tune_20.wav": "fab3b6c4ead366c382215a031717050603a86932",
+  "tune_21.wav": "d4017afdf3e41b88d43bdb882ab30dd9317b8941",
+  "tune_26.wav": "1fb1fc9b60561f0ef87984179e9d6f124d580e85"
+ },
  "mame": "0.289",
  "raw": {
-  "effects.log": "3eadeeb0621227903e8885a2d7fe0c5313bc5888",
-  "effects.raw.wav": "e65d353cee046868da45ec6bc492c90f6c65c8a7",
-  "tunes.log": "99af37aae4959e370722942d6a5a3f28965b2412",
-  "tunes.raw.wav": "dfa306d76235a463c08730ad94da07cd36a64f65"
- },
- "files": {
-  "tune_11.wav": "c58b15849d58f5e3d0fbb3288f5e56b363b7e173",
-  "tune_12.wav": "76d070965524ec313b8b423fb8fa4d0de1bf75f5",
-  "tune_21.wav": "dd2bc62c5cb1a4164e732f0c168de8a7827d34d5",
-  "effects.wav": "ea78e6d9d521fdab607b462160379db1eaa14036",
-  "meta.json": "2c57b70b4cb325cbcdb01b5ebc238fbd4f0df12c"
+  "effects.log": "b64047ff5c22ed98bfa13f50bcf552830a75a3ea",
+  "effects.raw.wav": "6e49ec51921cd5080d146184cae956964c792776",
+  "tunes_1.log": "98e37d3aa62f247e99cb82b0458df6a7f024d31e",
+  "tunes_1.raw.wav": "171cf8a41113a6ae55cc5976f8eca46f8e9cca72",
+  "tunes_2.log": "333d86385c3dea15dd0bdda214de4d615730f473",
+  "tunes_2.raw.wav": "68d37693607f1e4cb2f44ce2a6db823b0f80aa5f",
+  "tunes_3.log": "c7aba63bd9510277ea262c7db2f7a6c0b2ca0361",
+  "tunes_3.raw.wav": "b2aac40cffb29020e9c5aa6b030d2e70d8279cd0"
  }
 }

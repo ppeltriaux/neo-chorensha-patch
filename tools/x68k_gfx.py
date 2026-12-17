@@ -8,6 +8,14 @@
   cell words, row-major; build/preinit/bgtext.bin). Page p, cell (col, row) = cell[row][col + 32p]:
   tile = cell & $FF, block = (cell >> 8) & $F, bit 15 = V flip, bit 14 = H flip; pixel = block << 4
   | nibble.
+- draw_cell(page, chips, cell, x, y) (v1.10 Plan 3 Task 4): the cell routine $301F6 into a graphic
+  page as the dump holds it (512 x 512 bytes, the low byte of each GVRAM word): a 4 x 4 grid of
+  8 x 8 chips (32 bytes each, 4 bytes a row, two pixels a byte, the left in the high nibble), cell
+  word = chip (bits 0-7) | palette block (8-11) | H flip (14) | V flip (15), row-major; pixel =
+  block * 16 + nibble, nibble 0 written as 0 (the table $305BE: transparent, page 0's colour 0).
+  cell_grid(chips, cell): the same cell's 32 x 32 pixels on their own (tools/mkgfx.py).
+- gvram_pages(raw): frame_dump.lua's <key>_gvram.bin (pages 0 and 1, 512 x 512 bytes each) ->
+  (page0, page1).
 - decode_text_font(data): SZ_TEXT.PCG (§1.4), 32 planar 16x16 cells of 128 B (4 planes x 16 rows
   x 2 B; plane p = colour bit p, bit 7 = leftmost pixel) as the 128 8x8 characters of the
   renderer $1618: char ch = cell ch >> 2, quadrant ch & 3 (0 TL, 1 BL, 2 TR, 3 BR).
@@ -75,6 +83,40 @@ def build_pages(bg_pcg, bgtext):
                     img[o:o + 8] = bytes(hi | v for v in src)
         pages.append(bytes(img))
     return pages[0], pages[1]
+
+
+GV_W = GV_H = 512             # a 256-colour graphic page in VRAM (v1.10)
+
+
+def draw_cell(page, chips, cell, x, y):
+    """$301F6(pcg, cell, page, x, y) into page (a bytearray, pixel (x, y) at y * 512 + x)."""
+    for r in range(4):
+        for c in range(4):
+            w = cell[r * 4 + c]
+            at = (w & 0xFF) * 32
+            hi = ((w >> 8) & 15) << 4
+            for yy in range(8):
+                row = _nibbles(chips[at + 4 * yy:at + 4 * yy + 4])
+                if w & 0x4000:
+                    row = row[::-1]
+                ty = y + r * 8 + (7 - yy if w & 0x8000 else yy)
+                o = ty * GV_W + x + c * 8
+                page[o:o + 8] = bytes((hi | v) if v else 0 for v in row)
+
+
+def cell_grid(chips, cell):
+    """The 32 x 32 pixels draw_cell writes for one cell: rows of 32 graphic colour indices."""
+    page = bytearray(GV_W * 32)
+    draw_cell(page, chips, cell, 0, 0)
+    return [list(page[y * GV_W:y * GV_W + 32]) for y in range(32)]
+
+
+def gvram_pages(raw):
+    """<key>_gvram.bin -> (page 0, page 1), 512 x 512 bytes each."""
+    n = GV_W * GV_H
+    if len(raw) != 2 * n:
+        raise ValueError("graphic VRAM dump is %d bytes, not %d" % (len(raw), 2 * n))
+    return raw[:n], raw[n:]
 
 
 def decode_text_font(data):

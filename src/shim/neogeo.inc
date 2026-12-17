@@ -98,17 +98,15 @@ SYSTEM_IO              EQU $00C0044A ; once a frame in the game: controllers, co
 CREDIT_CHECK           EQU $00C00450 ; BIOS_CREDIT_DEC: clears a player's byte if short
 CREDIT_DOWN            EQU $00C00456 ; takes BIOS_CREDIT_DEC's credits
 
-; --- Work RAM map (docs: Plan 2 global constraints) ------------------------------
-; $100000-$10AFFF game objects placed in RAM
-; $10B000-$10DFFF port reserve: shim state, XSP replacement, I/O shadow
-; $10E000-$10EFFF stack (top $10F000)
-; $10F000-$10F2FF the BIOS's stack (SYSTEM_RETURN sets SP = $10F300): never used
+; --- Work RAM map: shim.inc (the game's window, the shim, the stack up to $10F300) -------------
 ; $10F300-$10FFFF BIOS work area, never touched
-SHIM_FAULT      EQU $0010B000   ; 8 bytes: long vector number, long stacked PC
-SHIM_HEARTBEAT  EQU $0010B008   ; long, the VBlank handler increments it
-STACK_TOP       EQU $0010F000
 
 ; --- Cartridge ---------------------------------------------------------------
-NGH_NUMBER      EQU $0C68       ; this port's (unofficial) NGH number
+NGH_NUMBER      EQU $0C69       ; this port's (unofficial) NGH number: the v1.10 port's own, the one
+                                ; after the v0.10 port's $0C68, so the two carts (MAME's software
+                                ; list and -rompath, a MiSTer folder: tools/mkcart.py's file prefix
+                                ; "c69") never take each other's place; like $0C68 it lies far above
+                                ; every commercial Neo Geo NGH (SNK's and its licensees' run from
+                                ; $0001 to about $0300)
 RAM_BACKUP      EQU $00D00000   ; header field only: the port does not use backup RAM
 RAM_BACKUP_SIZE EQU 0

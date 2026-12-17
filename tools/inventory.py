@@ -1,26 +1,42 @@
-"""Inventory of everything SZ2 asks of the X68000.
+"""Inventory of everything SZ2 (v1.10) asks of the X68000.
 
   .venv/bin/python -I tools/inventory.py --orig build/orig --out build/orig/inventory.json \\
       --md build/orig/inventory.md
 
-Recursive-descent disassembly (Capstone, M68000) of the base-0 image from the entry point,
-following direct branches/calls, C `switch` jump tables, and code pointers (lea/pea operands and
-relocated 32-bit words) that decode cleanly as code. From the decoded instructions it lists:
+Recursive-descent disassembly (Capstone, M68000) of the base-0 image from the entry point
+(tools/v110.py ENTRY), following direct branches/calls, C `switch` jump tables (both forms:
+`move.w T(pc,dN),dR` and `movea.w T(pc,dN),aR` before `jmp T(pc,R.w)`), and code pointers (lea/pea
+operands and relocated 32-bit words) that decode cleanly as code. From the decoded instructions:
 
   dos     Human68k DOS calls: F-line words $FF00-$FFFF at instruction positions
   fefunc  FLOAT driver calls: F-line words $FE00-$FEFF
   iocs    trap #15; `fn` is n when the instruction just before is `moveq #n,d0`, else null
           with a note; iocs_via: calls of the C wrapper `iocs(fn, ...)` with their fn
-  traps   every other trap #n (`d0`: constant loaded into d0 earlier in the block, if any)
+  traps   every other trap #n (`d0`: constant loaded into d0 earlier in the block, if any):
+          MCDRV (#4) and PCM8A (#2), meanings in TRAP_FUNCTIONS
   io      accesses to $E00000-$EFFFFF, absolute or through a register holding a hardware
           address (forward dataflow), with direction, size, and `indexed` when base + unknown
   mem     the same for other non-program addresses (vectors, GVRAM); io_ptr: hardware
           addresses that appear as constants (immediates, lea/pea operands)
-  xsp     XSP entry points found by masked byte matching against XSPlibC.o/XSPlibA.o
-          (xsp_how, xsp_asm, xsp_unmatched with a structural candidate)
-  functions  call targets and accepted code pointers; clib_start: first XC library function;
-          kakusi: the KAKUSI menu string, its function and callers; unreached: code nothing
-          references
+  globals every instruction naming one of tools/v110.py's globals (G), with its access
+  xsp_text XSP's text: from the end of the C function (`link a6` first) below the first
+          relocation into v110.XSP_BSS to the first function above the last one (its work
+          variables end it); xsp_entries: every place code outside it lands inside, named from
+          v110.XSP_ENTRIES (XSP 1.99's manual where the behaviour matches); xsp: name -> offset
+  xc_lib  the XC library: from the first function after the last C function below the entry
+          to the end of the text
+  miniz   miniz: between the C runtime's helpers the library calls and the XC library;
+          tinfl_decompress (the DEFLATE code-length order), mz_crc32 (the CRC-32 table),
+          mz_inflate (the C function calling tinfl_decompress that the game calls); callers
+  flags   every call the analysis cannot name: trap #15 without a function number, IOCS/DOS/
+          FLOAT numbers without a (certain) name, trap functions without a meaning, DOS calls
+          outside the XC library, system calls in unreached code
+  functions  call targets and accepted code pointers; clib_start: xc_lib's start;
+          kakushi: the kakushi menu's header, its function and callers; unreached: code
+          nothing references (with the system calls in it)
+
+XSP 1.99's objects (XSPlibC.o/XSPlibA.o, from v0.10's disk) are matched only when given
+(`--xsp DIR`): v1.10's XSP is a newer build and matches none of them.
 """
 import argparse
 import json
@@ -36,11 +52,12 @@ from capstone import m68k
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hunks  # noqa: E402
 import orig_bytes  # noqa: E402
+import v110  # noqa: E402
 import x68k_names  # noqa: E402
 
-# The KAKUSI menu's header string (the menu's title line): its length and SHA1, found by a window
-# search in the program (the tools carry no string of the game's).
-KAKUSI_HEADER = (21, "54e35ecdf97b95177a3bb3d0c1d04cfb8798c8a5")
+# The kakushi menu's header string (the menu's title line): its length and SHA1,
+# found by a window search in the program (the tools carry no string of the game's).
+KAKUSI_HEADER = (12, "5483d43fd0f7638047881b7e2e9609dcc5054e9d")
 
 IO_LO, IO_HI = 0xE00000, 0xEFFFFF
 NORETURN_DOS = {0xFF00, 0xFF31, 0xFF4C}       # _EXIT, _KEEPPR, _EXIT2
@@ -166,10 +183,11 @@ class _Walker:
         return t is not None and 0 <= t < self.limit and not t & 1
 
     def _table(self, ins, prev):
-        """C switch: [cmp bound] ... add.l d0,d0; move.w T(pc,d0.l),dR; jmp T(pc,dR.w)."""
+        """C switch: [cmp bound] ... add.l d0,d0; move.w T(pc,d0.l),dR; jmp T(pc,dR.w) (or movea.w
+        into aR and jmp T(pc,aR.w))."""
         tgt = ins.ops[0].val
         p = prev[-1] if prev else None
-        if not (p and p.mn == "move" and p.sz == "w" and p.ops[0].kind == "pcidx"
+        if not (p and p.mn in ("move", "movea") and p.sz == "w" and p.ops[0].kind == "pcidx"
                 and p.ops[0].val == tgt):
             return None
         bound = None
@@ -190,6 +208,11 @@ class _Walker:
             if bound is not None and n > bound:
                 break
             if bound is None and targets and tgt + 2 * n >= min(targets):
+                break
+            # the table ends where the first case after it begins (a bound compared on another
+            # register than the index, as at v1.10 $44AC, would read cases' code as entries)
+            ahead = [x for x in targets if x > tgt]
+            if ahead and tgt + 2 * n >= min(ahead):
                 break
             (d,) = struct.unpack_from(">h", self.img, tgt + 2 * n)
             t = tgt + d
@@ -215,6 +238,11 @@ class _Walker:
                 if trial:
                     return False, None
                 code.rejected[a] = "inside another instruction"
+                continue
+            if a in self.relocs:            # a relocated long is an address, never an opcode
+                if trial:
+                    return False, None
+                code.rejected[a] = "a relocated long, not an opcode"
                 continue
             ins = decode(self.img, a, self.limit)
             if trial and ins is not None and self.img[a:a + 4] == b"\0\0\0\0":
@@ -920,8 +948,31 @@ def unreached(img, meta, code):
         if b - a >= 8 and not _is_string(img, a):
             ok, new = w.walk([a], trial=True)
             if ok and new and max(new) < b:
-                out.append({"start": a, "end": max(x + new[x].size for x in new), "first": new[a].text})
+                end = max(x + new[x].size for x in new)
+                out.append({"start": a, "end": end, "first": new[a].text, "calls": _sys_calls(new)})
+                if b - end >= 8:        # the rest of the gap may hold another routine
+                    a = end
+                    continue
         a = b
+    return out
+
+
+def _sys_calls(insns):
+    """The system calls among decoded instructions {addr: Insn}: DOS/FLOAT words, and traps with
+    the d0 an adjacent constant load (`moveq`/`move #n,d0`) gives."""
+    out = []
+    for a in sorted(insns):
+        ins = insns[a]
+        if ins.mn in ("dos", "fefunc"):
+            out.append({"at": a, "call": ins.word})
+        elif ins.mn == "trap":
+            prev = insns.get(a - 2) or insns.get(a - 4)
+            d0 = None
+            if prev is not None and prev.addr + prev.size == a and len(prev.ops) == 2 \
+                    and prev.ops[1].kind == "dreg" and prev.ops[1].reg == "d0" \
+                    and prev.mn in ("moveq", "move") and prev.ops[0].kind == "imm":
+                d0 = prev.ops[0].val & (0xFF if prev.mn == "moveq" else 0xFFFF)
+            out.append({"at": a, "trap": ins.ops[0].val, "d0": d0})
     return out
 
 
@@ -988,22 +1039,268 @@ def clib_entries(code, inv, start):
     return rows
 
 
+def is_c_function(code, f):
+    """The C compiler's prologue: `link a6,#n` is the function's first instruction (the XC library's
+    assembly routines that make a frame save registers first)."""
+    i = code.ins.get(f)
+    return i is not None and i.mn == "link"
+
+
+def body_end(code, f):
+    """The end of function f's body: its instructions reached from f by branches, the fall-through
+    and switch tables (not calls; a jmp to another function's start is a tail call)."""
+    seen, work, end = set(), [f], f
+    while work:
+        a = work.pop()
+        if a in seen or a not in code.ins:
+            continue
+        seen.add(a)
+        ins = code.ins[a]
+        end = max(end, a + ins.size)
+        for t in _successors(code, ins):
+            if not (ins.mn == "jmp" and t != f and t in code.functions):
+                work.append(t)
+    return end
+
+
+def _u32(img, a):
+    return struct.unpack_from(">I", img, a)[0]
+
+
+def xsp_text(img, meta, code):
+    """(start, end, evidence) of XSP's text, or None when nothing is relocated into XSP_BSS.
+
+    Every relocation into v110.XSP_BSS lies in XSP's code or its work variables. The start: the
+    end of the body of the C function (`link a6` first) below the first such relocation (XSP is
+    assembly, no C prologue inside). The end: the first function above the last such relocation
+    (XSP's work variables, after its code, hold the last ones)."""
+    b0, b1 = v110.XSP_BSS
+    srcs = sorted(r for r in meta["relocs"] if r + 4 <= len(img) and b0 <= _u32(img, r) < b1)
+    if not srcs:
+        return None
+    below = [f for f in code.functions if f < srcs[0] and is_c_function(code, f)]
+    above = [f for f in code.functions if f > srcs[-1]]
+    if not below or not above:
+        return None
+    c = max(below)
+    lo, hi = body_end(code, c), min(above)
+    ev = {"c_below": c, "c_below_end": lo, "bss_relocs": len(srcs), "first_reloc": srcs[0],
+          "last_reloc": srcs[-1], "next_function": hi, "next_is_c": is_c_function(code, hi),
+          "data_relocs": sum(1 for r in srcs if r >= meta["text"])}
+    return lo, hi, ev
+
+
+def landings(img, meta, code, lo, hi):
+    """{target: [(from, how)]}: every place code outside [lo, hi) lands inside it: instruction
+    operands (jsr/jmp/bsr/branch targets, lea/pea, immediates) and relocated longs outside decoded
+    instructions (calls in code the walk did not reach, pointer tables)."""
+    out = defaultdict(list)
+    for a, ins in code.ins.items():
+        if lo <= a < hi:
+            continue
+        for o in ins.ops:
+            if o.kind in ("abs", "pcrel", "imm") and o.val is not None and lo <= o.val & 0xFFFFFFFF < hi:
+                out[o.val & 0xFFFFFFFF].append((a, ins.mn))
+    for r in meta["relocs"]:
+        if lo <= r < hi or r in code.owner or r in code.ins or r + 4 > len(img):
+            continue
+        t = _u32(img, r)
+        if lo <= t < hi:
+            out[t].append((r, "word"))
+    return out
+
+
+def xsp_entries(img, meta, code, lo, hi):
+    """XSP's entry points: where code outside XSP's text lands, named from v110.XSP_ENTRIES."""
+    rows = []
+    for t, refs in sorted(landings(img, meta, code, lo, hi).items()):
+        name, conv, what = v110.XSP_ENTRIES.get(t, (None, None, None))
+        hows = defaultdict(int)
+        for _, how in refs:
+            hows[how] += 1
+        rows.append({"at": t, "name": name, "conv": conv, "what": what, "refs": len(refs),
+                     "how": dict(sorted(hows.items())), "from": sorted(a for a, _ in refs)[:8],
+                     "known": t in v110.XSP_ENTRIES})
+    return rows
+
+
+def xc_lib(meta, code):
+    """(start, end, evidence) of the XC library: from the first function after the body of the last
+    C function (`link a6` first) below the entry (the XC startup) to the end of the text."""
+    entry = meta["entry"]
+    cs = [f for f in code.functions if f < entry and is_c_function(code, f)]
+    if not cs:
+        return None
+    c = max(cs)
+    end_c = body_end(code, c)
+    later = [f for f in code.functions if f >= end_c]
+    if not later:
+        return None
+    # the startup's call of main: the one call from the entry's body out of the library
+    startup_end = body_end(code, entry)
+    main = sorted({t for a, t in _call_edges(code) if entry <= a < startup_end and t < min(later)})
+    return min(later), meta["text"], {"c_below": c, "c_below_end": end_c, "main": main}
+
+
+# DEFLATE's length base values (RFC 1951, 3.2.5): miniz's tinfl_decompress holds them as a table
+# (longs, as v1.10's compiler laid it out; words tried too). The code-length order (3.2.7) is used
+# by the compressor as well, so the length bases name the decompressor.
+DEFLATE_LENGTH_BASE = (3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
+                       83, 99, 115, 131, 163, 195, 227, 258)
+
+
+def _find_table(img, values):
+    for fmt in (">%dI", ">%dH"):
+        t = img.find(struct.pack(fmt % len(values), *values))
+        if t >= 0:
+            return t
+    return -1
+
+
+def _crc32_head(n=4):
+    """The first n entries of the CRC-32 table (polynomial $EDB88320), big-endian longs."""
+    out = b""
+    for i in range(n):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ 0xEDB88320 if c & 1 else c >> 1
+        out += struct.pack(">I", c)
+    return out
+
+
+def _refs_to(code, addr):
+    return sorted(a for a, ins in code.ins.items()
+                  if any(o.kind in ("abs", "pcrel") and o.val == addr for o in ins.ops))
+
+
+def _call_edges(code):
+    """[(from, target)]: direct calls and `jsr (aN)` after `lea f,aN`."""
+    out = []
+    for a, ins in code.ins.items():
+        t = _call_target(code, ins) or _jsr_an_target(code, ins)
+        if t is not None:
+            out.append((a, t))
+    return out
+
+
+def miniz(img, meta, code, xc_start):
+    """miniz's text and the functions the inventory names, or None if its tables are absent.
+
+    It sits between the C runtime's arithmetic helpers (the highest functions below the XC library
+    that the library calls, besides the startup's call of main) and the XC library.
+    tinfl_decompress references the DEFLATE length bases; mz_crc32 the CRC-32 table; mz_inflate is
+    the C function calling tinfl_decompress that code below miniz calls. `callers`: the call sites
+    below miniz that call into it (the game's assets.tgz unpacker); `entries`: where they land."""
+    if xc_start is None:
+        return None
+    t_lb, t_crc = _find_table(img, DEFLATE_LENGTH_BASE), img.find(_crc32_head())
+    if t_lb < 0 or t_crc < 0:
+        return None
+    r_lb, r_crc = _refs_to(code, t_lb), _refs_to(code, t_crc)
+    if not r_lb or not r_crc:
+        return None
+    tinfl, crc = func_of(code, r_lb[0]), func_of(code, r_crc[0])
+    edges = _call_edges(code)
+    entry = meta["entry"]
+    startup = (entry, body_end(code, entry))
+    rt = [t for a, t in edges if a >= xc_start and t < xc_start and not startup[0] <= a < startup[1]]
+    if not rt:
+        return None
+    start = min(f for f in code.functions if f > max(rt))
+    called_below = {t for a, t in edges if a < start}
+    inflate = sorted({func_of(code, a) for a, t in edges if t == tinfl}
+                     & {f for f in called_below if is_c_function(code, f)})
+    callers = sorted(a for a, t in edges if a < start and start <= t < xc_start)
+    return {"start": start, "end": xc_start, "runtime_helpers": sorted(set(rt)),
+            "functions": {"tinfl_decompress": tinfl, "mz_crc32": crc,
+                          "mz_inflate": inflate[0] if inflate else None},
+            "tables": {"deflate_length_base": t_lb, "crc32": t_crc},
+            "callers": callers,
+            "entries": sorted({t for a, t in edges if a < start and start <= t < xc_start})}
+
+
+def globals_used(img, meta, code):
+    """{name: [{at, access, size}]}: every instruction naming one of v110.G's addresses (absolute
+    operand, or a relocated immediate: access "ref", as lea/pea)."""
+    relocs = set(meta["relocs"])
+    by = {a: n for n, a in v110.G.items()}
+    out = {n: [] for n in v110.G}
+    for a in sorted(code.ins):
+        ins = code.ins[a]
+        for idx, o in enumerate(ins.ops):
+            if o.kind == "abs" and o.val in by and ins.mn not in ("jmp", "jsr"):
+                acc = "ref" if ins.mn in ("lea", "pea") else _access(ins, idx)
+                out[by[o.val]].append({"at": a, "access": acc, "size": _size(ins)})
+            elif o.kind == "imm" and o.val in by and _is_prog_abs(img, ins, relocs, o.val):
+                out[by[o.val]].append({"at": a, "access": "ref", "size": 4})
+    return out
+
+
+def flags(inv):
+    """Every call the inventory cannot name, and the DOS calls outside the XC library."""
+    out = []
+    for e in inv["iocs"]:
+        if e["fn"] is None:
+            out.append({"at": e["at"], "kind": "iocs_fn_unknown", "what": e.get("note", "")})
+    for e in inv["iocs"] + inv["iocs_via"]:
+        if e["fn"] is None and "via" in e:
+            out.append({"at": e["at"], "kind": "iocs_fn_unknown", "what": "call of the IOCS wrapper "
+                        f"{_h(e['via'])} without a constant function number"})
+        if e["fn"] is not None:
+            name = x68k_names.IOCS.get(e["fn"])
+            if name is None or name.endswith("?"):
+                out.append({"at": e["at"], "kind": "iocs_name_uncertain",
+                            "what": f"IOCS {_h(e['fn'], 2)} named {name or 'nothing'}"})
+    lib = inv.get("xc_lib")
+    for e in inv["dos"]:
+        if e["call"] not in x68k_names.DOS:
+            out.append({"at": e["at"], "kind": "dos_unknown", "what": f"DOS {_h(e['call'], 4)}"})
+        if lib and not lib[0] <= e["at"] < lib[1]:
+            out.append({"at": e["at"], "kind": "dos_outside_xc_lib", "what": f"DOS {_h(e['call'], 4)} "
+                        f"{x68k_names.DOS.get(e['call'], '')} in the game's own code"})
+    for e in inv["fefunc"]:
+        if e["call"] not in x68k_names.FEFUNC:
+            out.append({"at": e["at"], "kind": "fefunc_unknown", "what": f"FLOAT {_h(e['call'], 4)}"})
+    for e in inv["traps"]:
+        if not trap_known(e["n"], e["d0"]):
+            out.append({"at": e["at"], "kind": "trap_unknown", "what": trap_meaning(e["n"], e["d0"])})
+    for u in inv.get("unreached", []):
+        for c in u.get("calls", []):
+            what = (f"F-line {_h(c['call'], 4)}" if "call" in c
+                    else f"trap #{c['trap']} d0 {_h(c['d0'], 2)}")
+            out.append({"at": c["at"], "kind": "unreached_call",
+                        "what": f"{what} in unreached code {_h(u['start'])}-{_h(u['end'])}"})
+    return sorted(out, key=lambda f: (f["at"], f["kind"]))
+
+
 def analyze(img, meta, objs=None, code=None):
     if code is None:
         code = disassemble(img, meta)
     inv = scan(img, meta, code)
+    inv["entry"] = meta["entry"]
     inv["iocs_wrappers"], inv["iocs_via"] = iocs_wrappers(code, inv["iocs"])
-    inv["xsp"], inv["xsp_how"], inv["xsp_asm"], inv["xsp_unmatched"] = (
-        xsp_tables(img, objs, code) if objs else ({}, {}, {}, {}))
+    inv["xsp199"], inv["xsp_how"], inv["xsp_asm"], inv["xsp_unmatched"] = (
+        xsp_tables(img, objs, code) if objs else ({}, {}, {}, {}))   # v1.10 matches none
+    xt = xsp_text(img, meta, code)
+    inv["xsp_text"] = [xt[0], xt[1]] if xt else None
+    inv["xsp_text_evidence"] = xt[2] if xt else None
+    inv["xsp_entries"] = xsp_entries(img, meta, code, xt[0], xt[1]) if xt else []
+    inv["xsp"] = {e["name"]: e["at"] for e in inv["xsp_entries"] if e["name"]}
     inv["functions"] = sorted(code.functions)
-    inv["clib_start"] = clib_start(code)
+    lib = xc_lib(meta, code)
+    inv["xc_lib"] = [lib[0], lib[1]] if lib else None
+    inv["xc_lib_evidence"] = lib[2] if lib else None
+    inv["clib_start"] = lib[0] if lib else clib_start(code)
     inv["clib_entries"] = clib_entries(code, inv, inv["clib_start"])
+    inv["miniz"] = miniz(img, meta, code, lib[0] if lib else None)
+    inv["globals"] = globals_used(img, meta, code)
     inv["pointers"] = {str(t): s for t, s in sorted(code.pointers.items())}
     inv["tables"] = [{"at": a, "base": b, "cases": len(t)} for a, b, t in sorted(code.tables)]
     inv["external"] = {str(t): f for t, f in sorted(code.external.items())}
     inv["unreached"] = unreached(img, meta, code)
     inv["coverage"] = {"insns": len(code.insns), "bytes": sum(code.insns.values()), "text": meta["text"]}
-    inv["kakusi"] = string_refs(img, code, *KAKUSI_HEADER)
+    inv["kakushi"] = string_refs(img, code, *KAKUSI_HEADER)
+    inv["flags"] = flags(inv)
     return inv
 
 
@@ -1023,10 +1320,17 @@ def _name(table, k):
     return table.get(k, "unknown")
 
 
-# What the drivers behind the other traps do with d0 (trap -> {d0: meaning}). MCDRV's, from its
-# dispatch table in the unpacked MCDRV.X (docs/notes/sound-recon.md §1, "MCDRV function meanings").
-TRAP_FUNCTIONS = {4: {0x01: "set data (a0 = data, d1 = size)", 0x02: "play", 0x05: "stop",
-                      0x14: "fade (d1 = speed)"}}
+# What the drivers behind the other traps do with d0 (trap -> {d0: meaning}). MCDRV's, from the
+# dispatch table (+$1C, after the "-MCDRV0-" ID and the handler at +$0C) of v1.10's MCDRV068crs.x
+# (MCDRV 0.68; docs/notes/v110-inventory.md "MCDRV"; v0.10's 0.60 had the same $01/$02/$05/$14,
+# docs/notes/sound-recon.md §1). PCM8A's function $1FB is not known (flagged).
+TRAP_FUNCTIONS = {4: {0x01: "set data (a0 = data, d1 = size)", 0x02: "play",
+                      0x03: "set PCM data (a0 = data, d1 = size; a ZPD bank by its header)",
+                      0x05: "stop", 0x14: "fade (d1 = speed)"}}
+
+
+def trap_known(n, d0):
+    return d0 in TRAP_FUNCTIONS.get(n, {})
 
 
 def trap_meaning(n, d0):
@@ -1041,7 +1345,7 @@ def to_markdown(inv, meta):
     L = []
     w = L.append
     cov = inv["coverage"]
-    w("# SZ2 inventory: what the game asks of the X68000\n")
+    w("# SZ2 v1.10 inventory: what the game asks of the X68000\n")
     w("Generated by `make inventory` (tools/inventory.py) from `build/orig/sz2.bin`. Offsets are "
       "base-0 image offsets (add the load address for a run-time address).\n")
     w(f"- Image: text {_h(meta['text'])}, data {_h(meta['data'])}, bss {_h(meta['bss'])}, "
@@ -1049,7 +1353,24 @@ def to_markdown(inv, meta):
     w(f"- Decoded: {cov['insns']} instructions, {_h(cov['bytes'])} of {_h(cov['text'])} text bytes; "
       f"{len(inv['functions'])} functions ({len(inv['pointers'])} found only as code pointers), "
       f"{len(inv['tables'])} switch tables")
-    w(f"- XC library starts at {_h(inv['clib_start'])} (first function after the last `link a6` frame)\n")
+    xt, lib, mz = inv.get("xsp_text"), inv.get("xc_lib"), inv.get("miniz")
+    if xt:
+        ev = inv["xsp_text_evidence"]
+        w(f"- XSP text {_h(xt[0])}-{_h(xt[1])}: {ev['bss_relocs']} relocations into XSP's bss, "
+          f"{_h(ev['first_reloc'])}-{_h(ev['last_reloc'])}; below it the C function "
+          f"{_h(ev['c_below'])} ends at {_h(ev['c_below_end'])}; above it the function {_h(ev['next_function'])}")
+    if mz:
+        f_ = mz["functions"]
+        w(f"- miniz {_h(mz['start'])}-{_h(mz['end'])}: tinfl_decompress {_h(f_['tinfl_decompress'])}, "
+          f"mz_crc32 {_h(f_['mz_crc32'])}, mz_inflate {_h(f_['mz_inflate'])}; the runtime helpers "
+          f"below it {', '.join(_h(x) for x in mz['runtime_helpers'])}; called from "
+          f"{len(mz['callers'])} sites below it ({_sites(mz['callers'], 9)})")
+    if lib:
+        ev = inv["xc_lib_evidence"]
+        w(f"- XC library {_h(lib[0])}-{_h(lib[1])} (the first function after the last C function "
+          f"below the entry, {_h(ev['c_below'])}, whose body ends at {_h(ev['c_below_end'])}); the "
+          f"startup calls main at {', '.join(_h(x) for x in ev['main'])}")
+    w("")
 
     def calltable(title, rows, table, width):
         w(f"## {title}\n")
@@ -1066,10 +1387,10 @@ def to_markdown(inv, meta):
     calltable("FLOAT driver calls (F-line $FExx)", inv["fefunc"], x68k_names.FEFUNC, 4)
 
     w("## XC library entry points called by the game\n")
-    w(f"Functions at or after {_h(inv['clib_start'])} called from game code (`jsr`/`bsr`, or "
+    w(f"Functions at or after {_h(inv['clib_start'])} called from code below it (the game, XSP, miniz: `jsr`/`bsr`, or "
       "`jsr (aN)` after `lea f,aN`), with the system calls they reach (DOS $FFxx, FLOAT $FExx, "
       "IOCS, traps) through such calls inside the library.\n")
-    w("| Function | Game call sites | Reaches |")
+    w("| Function | Call sites below it | Reaches |")
     w("|---|---|---|")
     for r in inv["clib_entries"]:
         w(f"| {_h(r['at'])} | {r['game_calls']} | {', '.join(r['sys']) or '-'} |")
@@ -1148,6 +1469,44 @@ def to_markdown(inv, meta):
     w("")
 
     w("## XSP entry points\n")
+    w("Every place code outside XSP's text lands inside it (calls, `lea` of a routine, relocated "
+      "`jsr` words in code the walk did not reach), named after XSP 1.99's manual where the "
+      "behaviour matches (tools/v110.py XSP_ENTRIES; \"-\" where 1.99 has no such function). "
+      "Convention: asm = arguments in registers, c = longs on the stack, none = no arguments.\n")
+    w("| Offset | Name | Conv. | Refs | How | What it does |")
+    w("|---|---|---|---|---|---|")
+    for e in inv["xsp_entries"]:
+        how = ", ".join(f"{k} {n}" for k, n in e["how"].items())
+        w(f"| {_h(e['at'])} | {e['name'] or '-'} | {e['conv'] or '?'} | {e['refs']} | {how} | "
+          f"{e['what'] or 'NOT IN XSP_ENTRIES'} |")
+    w("")
+    if inv.get("xsp199") or inv.get("xsp_unmatched"):
+        xsp199_table(inv, w)
+
+    w("## Flags: calls not named, DOS in the game's code, calls in unreached code\n")
+    w("| At | Kind | What |")
+    w("|---|---|---|")
+    for f_ in inv.get("flags", []):
+        w(f"| {_h(f_['at'])} | {f_['kind']} | {f_['what']} |")
+    w("")
+
+    w("## Globals (tools/v110.py G): instructions naming them\n")
+    w("| Name | Offset | Reads | Writes | Read-modify-write | Refs (lea/pea/#imm) | First sites |")
+    w("|---|---|---|---|---|---|---|")
+    for n, rows in inv.get("globals", {}).items():
+        c = dd(int)
+        for r in rows:
+            c[r["access"]] += 1
+        w(f"| {n} | {_h(v110.G[n])} | {c['r']} | {c['w']} | {c['rw']} | {c['ref']} | "
+          f"{_sites([r['at'] for r in rows], 4)} |")
+    w("")
+    return_tail(inv, w, dd)
+    return "\n".join(L) + "\n"
+
+
+def xsp199_table(inv, w):
+    """XSP 1.99's objects matched against the image (only with --xsp)."""
+    w("## XSP 1.99 objects\n")
     w("Matched against XSP 1.99 `XSPlibC.o`/`XSPlibA.o`: \"exact\" = text equal with relocated "
       "fields masked; \"pcrel\" = equal once PC-relative displacements are masked too (same code, "
       "different XSP layout); \"+ordered\" = several hits narrowed by link order. Offsets are the "
@@ -1155,9 +1514,9 @@ def to_markdown(inv, meta):
       "where it differs.\n")
     w("| Function | Game offset | asm entry | Found by |")
     w("|---|---|---|---|")
-    for n in sorted(set(inv["xsp"]) | set(inv["xsp_unmatched"])):
-        if n in inv["xsp"]:
-            w(f"| {n} | {_h(inv['xsp'][n])} | {_h(inv['xsp_asm'].get(n))} | {inv['xsp_how'][n]} |")
+    for n in sorted(set(inv["xsp199"]) | set(inv["xsp_unmatched"])):
+        if n in inv["xsp199"]:
+            w(f"| {n} | {_h(inv['xsp199'][n])} | {_h(inv['xsp_asm'].get(n))} | {inv['xsp_how'][n]} |")
         else:
             u = inv["xsp_unmatched"][n]
             b = u.get("best")
@@ -1166,6 +1525,9 @@ def to_markdown(inv, meta):
             w(f"| {n} | - | - | {cand} |")
     w("")
 
+
+def return_tail(inv, w, dd):
+    """The code pointers, switch tables, unreached code and kakushi sections."""
     w("## Code pointers, switch tables, unreached code\n")
     w("Functions found only through a pointer (lea/pea operand, `move.l #f`, or a relocated word "
       "outside instructions) that decodes cleanly as code:\n")
@@ -1176,23 +1538,24 @@ def to_markdown(inv, meta):
         w(f"- {k}: {len(srcs[k])} ({_sites(srcs[k], 8)})")
     w("\nSwitch tables: " + ", ".join(f"{_h(t_['at'])} ({t_['cases']} cases)" for t_ in inv["tables"]))
     w("\nUnreached code candidates (decode cleanly, nothing found references them):\n")
-    w("| Start | End | Bytes |")
-    w("|---|---|---|")
+    w("| Start | End | Bytes | System calls in it |")
+    w("|---|---|---|---|")
     for u in inv["unreached"]:
-        w(f"| {_h(u['start'])} | {_h(u['end'])} | {u['end'] - u['start']} |")
+        calls = ", ".join((_h(c["call"], 4) if "call" in c else f"trap #{c['trap']} ({_h(c['d0'], 2)})")
+                          for c in u.get("calls", []))
+        w(f"| {_h(u['start'])} | {_h(u['end'])} | {u['end'] - u['start']} | {calls or '-'} |")
     if inv["external"]:
         w("\nCalls/jumps into data or bss: " + ", ".join(_h(int(k)) for k in inv["external"]))
     w("")
 
-    k = inv["kakusi"]
-    w("## KAKUSI menu (generated facts)\n")
+    k = inv["kakushi"]
+    w("## Kakushi menu (generated facts)\n")
     if k:
         w(f"- Header string ({KAKUSI_HEADER[0]} bytes) at {_h(k['offset'])}")
         for r in k["refs"]:
             w(f"- Referenced at {_h(r['at'])} in function {_h(r['func'])}, called from "
               + (", ".join(_h(c) for c in r["callers"]) or "nowhere found"))
     w("")
-    return "\n".join(L) + "\n"
 
 
 def main(argv):
@@ -1200,12 +1563,15 @@ def main(argv):
     ap.add_argument("--orig", default="build/orig")
     ap.add_argument("--out", default=None)
     ap.add_argument("--md", default=None)
+    ap.add_argument("--xsp", default=None, help="XSP 1.99's objects to match (v0.10's disk)")
     a = ap.parse_args(argv[1:])
     with open(os.path.join(a.orig, "sz2.bin"), "rb") as f:
         img = f.read()
     with open(os.path.join(a.orig, "sz2.json")) as f:
         meta = json.load(f)
-    inv = analyze(img, meta, load_xsp(os.path.join(a.orig, "xsp")))
+    if meta["entry"] != v110.ENTRY:
+        sys.exit(f"{a.orig}: entry {meta['entry']:#x}, not v1.10's {v110.ENTRY:#x}")
+    inv = analyze(img, meta, load_xsp(a.xsp) if a.xsp else None)
     out = a.out or os.path.join(a.orig, "inventory.json")
     with open(out, "w") as f:
         json.dump(inv, f, indent=1)

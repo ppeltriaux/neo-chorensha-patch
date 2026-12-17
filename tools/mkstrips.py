@@ -31,7 +31,7 @@ The tiles are one block from $180: tiles_left then tiles_right (32 bytes each, m
 The right strip is the left one mirrored. Identical tiles (same pixels, whatever the palette) are
 stored once across both strips. pal10 / pal11: 16 Neo Geo words; entries 0 and 1 are 0 and are
 not to be written (entry 1 stays the ramp's); an entry the image does not use is 0, every one it
-uses nonzero (the strips opaque: checked, ValueError otherwise).
+uses nonzero (the strips opaque: checked, else ValueError).
 """
 import argparse
 import os

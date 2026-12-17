@@ -8,12 +8,23 @@
 ;   bit 0 up, 1 down, 2 left, 3 right  <- Neo Geo stick (REG_P1CNT bits 0-3)
 ;   bit 5 trigger A                    <- Neo Geo A (bit 4)
 ;   bit 6 trigger B                    <- Neo Geo B (bit 5)
-;   bits 4 and 7 read 1 (no such inputs). C, D and Start are not mapped. Port 0 = P1,
-;   port 1 = P2 (REG_P2CNT); XC stick(1)/strig(1) ask for port 0. Auto-fire (Plan 5 Task 5): in
-;   play, the shot button held pulses (Iocs_JOYGET).
-; Keyboard (_BITSNS): no key is down (the Neo Geo has no keyboard), but the KAKUSI code: group $A's
-;   bit 3 (the X68000's key $53) while P1 holds A+B+C+D (Iocs_BITSNS).
-; _BGTEXTGT: BG text page 1 as the game-start loader leaves it (link.py BGTEXT, from preinit).
+;   bits 4 and 7 read 1 (no such inputs). C, D and Start are not mapped (P1's START reaches the
+;   game's own pause through _BITSNS on the AES: Iocs_BITSNS, v1.10 Plan 5 Task 9). Port 0 = P1,
+;   port 1 = P2 (REG_P2CNT); XC stick(1)/strig(1) ask for port 0. Auto-fire (Plan 5 Task 5: hook
+;   group autofire): in play, the shot button held pulses (Iocs_JOYGET).
+; Keyboard (_BITSNS): no key is down (the Neo Geo has no keyboard), but ESC for the game's own
+;   pause on the AES (Iocs_BITSNS: P1's START). (v0.10's kakushi key, group $A's bit 3 while P1
+;   held A+B+C+D, went with v1.10 Plan 5 Task 4: v1.10's gate reads no key group $A; the code is
+;   title.asm's.)
+; The functions v1.10 calls (docs/notes/v110-inventory.md "IOCS calls"; v1.10 Plan 2 Task 4): $04,
+; $10, $14, $20, $22, $3B, $60, $66, $67, $7D, $7F, $81, $90, $AE, $AF, $B1-$B5, $BA. Of these
+; _CRTMOD $10, _ADPCMMOD $67 (the PCM8A probe's) and _ONTIME $7F are start-up calls the game makes
+; before the resume point: served cheaply, never relied on. _TPALET2 $14 writes the text colour's
+; Neo Geo entries (palette.asm Iocs_TPALET2, v1.10 Plan 3 Task 7). The graphic calls: _APAGE $B1,
+; _WIPE $B5 and _FILL $BA draw the name entry's page 0 colour 1 and clear page 1 through the
+; background's ring (sprites.asm Iocs_APAGE, Iocs_WIPE, Iocs_FILL: Plan 3 Task 8 fix round 1);
+; _HOME $B3 and _WINDOW $B4 draw nothing; all return the X68000's success value (their XC
+; wrappers' callers ignore it).
 ; ==============================================================================
 
 Shim_IOCS:
@@ -49,8 +60,10 @@ Shim_IOCS:
 ; save of every register (shim.inc SND_PUT's steps and entry layout, inlined: change both; d0 the
 ; work register). They also drive
 ; _ADPCMSNS's busy model (shim.inc SHIM_SE_BUSY; docs/notes/shim.md "Sound"): _ADPCMOUT sets the
-; game steps its effect reads busy (SND_FX_FRAMES, through the one-sample cache SHIM_SE_SMP), and
-; _ADPCMMOD(0) clears them. d0 = 0, every other register kept.
+; game steps its effect reads busy (SND_FX_FRAMES of the effect whose sample is a1 and whose STAT
+; is d1.w -- one sample may be two effects, at two rates -- through the one-entry cache SHIM_SE_SMP
+; / SHIM_SE_STAT, which keys on both: sound.asm Snd_Frames; 0 for no effect's), and _ADPCMMOD(0)
+; clears them. d0 = 0, every other register kept.
 Iocs_Snd:
     move.l  a0, -(sp)
     move.b  d0, -(sp)               ; the function
@@ -77,7 +90,9 @@ Iocs_Snd:
     clr.w   SHIM_SE_BUSY
     bra.s   .done
 .out:
-    cmpa.l  SHIM_SE_SMP, a1         ; _ADPCMOUT: its effect's steps
+    cmpa.l  SHIM_SE_SMP, a1         ; _ADPCMOUT: its effect's steps (the cache: the same sample ...
+    bne.s   .find
+    cmp.w   SHIM_SE_STAT, d1        ; ... at the same rate)
     bne.s   .find
     move.w  SHIM_SE_SMPF, SHIM_SE_BUSY
     bra.s   .done
@@ -101,7 +116,11 @@ IOCS_D  set     0
 IOCS_D  set     1
     endif
     if IOCS_N==$10
-    dc.l    Iocs_CRTMOD
+    dc.l    Iocs_Zero               ; _CRTMOD: XC screen() ($39EF8): the start-up's mode, and the
+IOCS_D  set     1                   ; exit's (whose _EXIT2 resumes the snapshot); the screen is
+    endif                           ; the shim's
+    if IOCS_N==$14
+    dc.l    Iocs_TPALET2            ; _TPALET2: the text palette (palette.asm: PAL_TEXT)
 IOCS_D  set     1
     endif
     if IOCS_N==$20
@@ -110,10 +129,6 @@ IOCS_D  set     1
     endif
     if IOCS_N==$22
     dc.l    Iocs_Zero               ; _B_COLOR
-IOCS_D  set     1
-    endif
-    if IOCS_N==$23
-    dc.l    Iocs_Zero               ; _B_LOCATE
 IOCS_D  set     1
     endif
     if IOCS_N==$3B
@@ -130,6 +145,10 @@ IOCS_D  set     1
     endif
     if IOCS_N==$7D
     dc.l    Iocs_Zero               ; _SKEY_MOD: software keyboard off (previous mode: off)
+IOCS_D  set     1
+    endif
+    if IOCS_N==$7F
+    dc.l    Iocs_ONTIME
 IOCS_D  set     1
     endif
     if IOCS_N==$81
@@ -149,12 +168,24 @@ IOCS_D  set     1
     dc.l    Iocs_Zero               ; _OS_CUROF
 IOCS_D  set     1
     endif
+    if IOCS_N==$B1
+    dc.l    Iocs_APAGE              ; _APAGE: the graphic page drawn on (sprites.asm)
+IOCS_D  set     1
+    endif
     if IOCS_N==$B2
     dc.l    Iocs_VPAGE              ; _VPAGE: graphic pages shown (the background chains)
 IOCS_D  set     1
     endif
-    if IOCS_N==$CE
-    dc.l    Iocs_BGTEXTGT
+    if (IOCS_N>=$B3)&(IOCS_N<=$B4)
+    dc.l    Iocs_Zero               ; _HOME, _WINDOW (the one window: the whole page)
+IOCS_D  set     1
+    endif
+    if IOCS_N==$B5
+    dc.l    Iocs_WIPE               ; _WIPE: the active page cleared (sprites.asm)
+IOCS_D  set     1
+    endif
+    if IOCS_N==$BA
+    dc.l    Iocs_FILL               ; _FILL: a box of the active page filled (sprites.asm)
 IOCS_D  set     1
     endif
     if IOCS_D==0
@@ -175,30 +206,131 @@ Iocs_Zero:
     moveq   #0, d0
     rts
 
-; _BITSNS(d1 = key group): d0 = the group's keys down. None, but group $A's bit 3 (the X68000's key
-; $53) while P1 holds A, B, C and D (REG_P1CNT bits 4-7 all 0): the KAKUSI code (Plan 5 Task 5). The
-; game reads group $A in one place, the title's KAKUSI gate on its CONFIG item ($2C2A; link.py
-; TITLE_CODE takes the gate's debug-flag test out); every other group stays 0, above all group 0,
-; which the play loop reads every step ($4114): its bit 1 (ESC) pauses the game. The demo's pad is
-; never the player's: 0 there too. Straight from the trap (Shim_IOCS), as Iocs_Snd: it runs every
-; step of play, so it skips the dispatcher's save of every register (d0 alone changes).
-KAKUSI_GROUP    EQU $A
-KAKUSI_KEY_BIT  EQU 3
+; _BITSNS(d1 = key group): d0 = the group's keys down: none, for every group, but one case. v1.10
+; reads group 0 in START's helper $45E8 (ESC, its bit 1: START when the pad's Left+Right is not
+; down), group 2 in SELECT ($461E: bit 0), 7 and $E in the stick and trigger helpers: all 0 on the
+; Neo Geo, as no keyboard is there. The case (v1.10 Plan 5 Task 9: the pause on the AES's START):
+; the game's own pause (v110.PAUSE) reads START through the helper once a step at $3B86 (return
+; $3B8C) and, paused, in its busy wait while START is held ($3BB0: no blank in that loop, so START
+; is read live), its wait for a press and its wait for the release ($3BB6, $3BCE, $3BE6). On the
+; AES (BIOS_MVS_FLAG 0) in title mode (SHIM_BIOS_MODE USER_REQ_TITLE: never the demo's), a group-0
+; read made by the helper (its `jsr $39DAC.l` returns to PAUSE_AT_BITSNS, on top of the game's
+; stack at this trap) for one of those four reads (its caller's return PAUSE_READ_DEPTH bytes above
+; it: all four, and no other call of the helper, lie in PAUSE_READ_LO-PAUSE_READ_HI) answers ESC
+; down while P1's START (REG_STATUS_B bit 0, active low) is: the game pauses, waits and resumes by
+; its own code, as the original with ESC. The menus' START reads (the title, CONFIGURE, CREDITS,
+; kakushi) come from elsewhere and read nothing, as on the MVS (START starts a game there) and in
+; the demo. No REG_P1CNT read. The other groups pay one test; group 0 on the MVS one flag test.
+; With group coop (the v1.10 co-op plan's Task 7, the spec's START rules): the step's read ($3B8C)
+; answers ESC for P1's START alone in a one-player game (as above: P2's START joins, coop.asm
+; Coop_Start); with two players (SHIM_COOP_2P) for the START of a player in play (REG_STATUS_B bit 0
+; P1, bit 2 P2; SHIM_COOP_IN) not held since its join (COOP_KEY_HELD<n>, set by Coop_Join, cleared
+; here once that START is up): a player out's START joins or buys in instead. Inside the pause
+; ($3BB6, $3BCE, $3BE6) either START is the pause's, so it only ends it (Coop_Start refuses joins
+; while the game's own "pause" is up: coop.asm Coop_Paused). Nothing is written in a one-player
+; game, and its paths take the cycles they took without the group (Task 7's fix round 1).
+; (v0.10's kakushi key, group $A's bit 3 while P1 held A+B+C+D, went with v1.10 Plan 5 Task 4: no
+; key opens kakushi; title.asm's Title_Hook judges the code from the pad.) Straight from the trap
+; (Shim_IOCS), as Iocs_Snd: it runs every step of play, so it skips the dispatcher's save of every
+; register (d0 alone changes).
+PAUSE_AT_BITSNS EQU GAME_ROM+$4610  ; START's helper's _BITSNS call's return (its `jsr $39DAC.l`)
+PAUSE_READ_LO   EQU GAME_ROM+$3B8C  ; the pause's START reads (v110.PAUSE reads: $3B8C, $3BB6,
+PAUSE_READ_HI   EQU GAME_ROM+$3BE6  ; $3BCE, $3BE6), read_depth bytes above the helper's call
+PAUSE_READ_DEPTH EQU 8              ; (the helper's pushes: its argument)
 Iocs_BITSNS:
-    cmpi.l  #KAKUSI_GROUP, d1
-    bne.s   .none
-    cmpi.w  #USER_REQ_DEMO, SHIM_BIOS_MODE
-    beq.s   .none
-    move.b  REG_P1CNT, d0
-    andi.b  #$F0, d0                ; A, B, C, D: active low
-    bne.s   .none
-    moveq   #1<<KAKUSI_KEY_BIT, d0
-    bra.s   .out
-.none:
     moveq   #0, d0
-.out:
+    tst.l   d1
+    beq.s   .start                  ; group 0: START's helper (ESC)
+.done:
     PROF_OFF PROF_TRAP
     rte
+.start:
+    tst.b   BIOS_MVS_FLAG
+    bne.s   .done                   ; the MVS: nothing (START starts a game there)
+    cmpi.w  #USER_REQ_TITLE, SHIM_BIOS_MODE
+    bne.s   .done                   ; the demo (and the resume's settling): nothing
+    cmpi.l  #PAUSE_AT_BITSNS, 6(sp) ; above the trap's SR and PC: START's helper's call ...
+    bne.s   .done
+    ifnd    GRP_coop
+    cmpi.l  #PAUSE_READ_LO, 6+PAUSE_READ_DEPTH(sp)  ; ... for one of the pause's reads
+    blo.s   .done
+    cmpi.l  #PAUSE_READ_HI, 6+PAUSE_READ_DEPTH(sp)
+    bhi.s   .done
+    btst    #0, REG_STATUS_B        ; P1's START (active low), live
+    bne.s   .done
+    moveq   #2, d0                  ; ESC down: START pressed
+    bra.s   .done
+    else
+; (group coop: every path below takes the cycles the one above takes -- each 68000 count in the
+; margin, from the AT test's bne.s on: below 34, above 66, a read in range 94 with START up and 106
+; with it down -- so a one-player game's steps and its pause's wait reads fall as without the group:
+; make cabinet's one-player cycle. The return's low word alone is compared: every call of the helper
+; is in the game's first 64 KB, P-ROM's PAUSE_PAGE, tests/tools/test_coop_recon.py.)
+    move.w  6+PAUSE_READ_DEPTH+2(sp), d0    ; 12  ... for one of the pause's reads
+    cmpi.w  #PAUSE_READ_LO&$FFFF, d0        ;  8
+    blo.s   .zero                           ; 10 / 8
+    beq.s   .step                           ; 10 / 8
+    cmpi.w  #PAUSE_READ_HI&$FFFF, d0        ;  8
+    bhi.s   .above                          ; 10 / 8
+    moveq   #5, d0                          ; inside the pause: either START (bits 0, 2, active low)
+    and.b   REG_STATUS_B, d0                ; 16
+    subq.b  #5, d0
+    nop                                     ;  8: the long form's two compares' (here: the wait
+    nop                                     ;     reads' count as the long form's, measured)
+    beq.s   .left                           ; neither down: d0 0
+    moveq   #2, d0                          ; ESC down: it only ends the pause (a join refused
+    bra.s   .done                           ; meanwhile: coop.asm Coop_Start, Coop_Paused)
+.left:
+    PROF_OFF PROF_TRAP
+    rte
+.step:
+    tst.b   SHIM_COOP_2P                    ; 16
+    bne.s   .two                            ;  8
+    btst    #0, REG_STATUS_B                ; 20  P1's START, a one-player game: the pause (P2's
+    beq.s   .press                          ;     START joins: Coop_Start)
+    moveq   #0, d0
+    PROF_OFF PROF_TRAP
+    rte
+.press:
+    moveq   #2, d0                          ; ESC down
+    bra.s   .done
+.above:
+    nop                                     ;  8: the long form's second compare
+    nop
+.zero:
+    moveq   #0, d0
+    PROF_OFF PROF_TRAP
+    rte
+.two:
+    move.l  d1, -(sp)               ; (the stack's offsets 4 more from here)
+    moveq   #0, d1                  ; the players whose START is down (SHIM_COOP_IN's bits)
+    btst    #0, REG_STATUS_B
+    bne.s   .p2
+    moveq   #1, d1
+.p2:
+    btst    #2, REG_STATUS_B
+    bne.s   .held
+    addq.b  #2, d1
+.held:
+    move.b  d1, d0
+    ori.b   #~3, d0
+    and.b   d0, SHIM_COOP_P2KEY     ; COOP_KEY_HELD<n> kept only while that START stays down
+    and.b   SHIM_COOP_IN, d1        ; down, in play
+    move.b  SHIM_COOP_P2KEY, d0
+    not.b   d0
+    and.b   d0, d1                  ; and not held since its join
+    moveq   #0, d0
+    tst.b   d1
+    beq.s   .none
+    moveq   #2, d0                  ; ESC down: the pause
+.none:
+    move.l  (sp)+, d1
+    bra     .done
+PAUSE_PAGE      EQU GAME_ROM>>16
+    if (GAME_ROM&$FFFF)|((PAUSE_READ_LO>>16)!=PAUSE_PAGE)|((PAUSE_READ_HI>>16)!=PAUSE_PAGE)|((PAUSE_AT_BITSNS>>16)!=PAUSE_PAGE)
+    fail "iocs.asm: the pause's reads are not in the game's first 64 KB (Iocs_BITSNS compares low words)"
+    endif
+    endif
 
 ; _VPAGE(d1.b = the graphic pages shown: bit 0 page 0, bit 1 page 1 in the game's 256-colour
 ; mode): kept in SHIM_VPAGE, which shows or hides the background chains (sprites.asm Bg_Heads).
@@ -211,72 +343,62 @@ Iocs_VPAGE:
     moveq   #0, d0
     rts
 
-; _CRTMOD(d1.w = mode): the screen itself is Plan 3's. The game's only _CRTMOD is XC screen()
-; ($15780). It asks for mode 10 (256 x 256, 31 kHz) at start-up, before the snapshot, and for
-; mode 16 on the way out ($4D20 in $4CD4: the title's "exit", or a missing file), the one call
-; reachable after the resume point. Mode 10 is modelled as x68k_hle does: CRTC R20's low byte
-; $10, which the game reads back at $1962. Mode 16 is followed only by _EXIT2, and the shim's
-; exit resumes the snapshot (the shadow reloaded): R20 is left as it is. Any other mode is a call
-; fault.
-    ifnd    IOSH_E80029
-    fail    "IOSH_E80029 (CRTC R20 low byte) not in the I/O shadow: _CRTMOD needs it"
-    endif
-Iocs_CRTMOD:
-    cmpi.w  #$0A, d1
-    bne.s   .not10
-    move.b  #$10, IOSH_E80029
-    bra.s   .done
-.not10:
-    cmpi.w  #$10, d1
-    bne     Iocs_Fault
-.done:
-    moveq   #0, d0
-    rts
-
-; _BGTEXTGT(d1 = BG text page, d2 = x, d3 = y): d0 = the cell's word (high word 0). The only
-; caller is the game-start background builder ($679C), reading back all of BG text page 1 that
-; its loader ($6512) wrote just before through $3536 (to X68000 BG RAM: unmapped space here).
-; The page it reads depends only on the files and that code: preinit ran the loader once in the
-; stand-in and link.py placed the page at BGTEXT (it equals what the original's IOCS returned,
-; tests/x68k/bgtext.lua). Another page, or x/y outside 0-63, is a call fault.
-Iocs_BGTEXTGT:
-    cmpi.l  #BGTEXT_PAGE, d1
-    bne     Iocs_Fault
-    cmpi.l  #63, d2
-    bhi     Iocs_Fault
-    cmpi.l  #63, d3
-    bhi     Iocs_Fault
-    move.w  d3, d0
-    lsl.w   #6, d0
-    add.w   d2, d0
-    add.w   d0, d0                  ; (y * 64 + x) * 2
-    lea     BGTEXT, a0
-    move.w  (a0,d0.w), d0
-    andi.l  #$FFFF, d0
+; _ONTIME: d0 = the time since the hand-over in 1/100 s (the VBlank count x 27 / 16: 59.19 Hz,
+; about 1.689 per frame), d1 = 0 days. v1.10's only caller is XC's clock() start at start-up
+; ($3B848, before the resume point): never relied on.
+Iocs_ONTIME:
+    move.l  SHIM_HEARTBEAT, d0
+    move.l  d0, d1
+    lsl.l   #5, d0                  ; x 32
+    sub.l   d1, d0
+    sub.l   d1, d0
+    sub.l   d1, d0
+    sub.l   d1, d0
+    sub.l   d1, d0                  ; x 27
+    lsr.l   #4, d0
+    moveq   #0, d1
     rts
 
 ; _JOYGET(d1 = port): the joystick byte (see the pad map above). In the demo (USER request 2) P1 is
-; never the player's pad: it is the demo's stream (demo.asm Demo_Pad). (The game reads P1 alone.)
+; never the player's pad: it reads nothing pressed (demo.asm Demo_Pad; v1.10 Plan 5 Task 6: the
+; demo's game takes its input from DEMO.REP through its own playback). (The game reads P1 alone.)
 ; While player 2's context is in the game's globals (two-player, coop.asm Coop_Exchange) port 0 is
 ; REG_P2CNT: P2's pass reads P2's pad through the game's own reads. Both cases are SHIM_COOP_PAD's
 ; (one byte test: the demo's bit set by Bios_Resume, P2's by Coop_Exchange).
-; Auto-fire (Plan 5 Task 5: CONFIG's AUTO FIRE, the preserved block's KEEP_AUTOFIRE, config.asm), on
-; the player's read alone (so never in the demo) and only for the play loop's fire read (strig(1) at
-; $70B6, which returns to GAME_ROM + $70BC: the title, CONFIG, KAKUSI and the GAME OVER wait read as
-; they are): while the shot button is held -- Neo A, or Neo B with the swap on ($221F2: the game
-; swaps the triggers after this read, at $70C6) -- it reads released in every step whose number
-; (the game's step counter, $22210) is 7 modulo 8, so the game sees a press edge every 8 steps.
-; Its fire logic ($70A0-$72DE) starts a burst on a press edge and runs it 12 steps, a press inside
-; a burst queued (several collapse into one): any 12 steps in a row hold an edge, so the bursts run
-; back to back, one every 12 steps, the fastest rate tapping gives (plan5-recon.md section 6: any
-; period of 2-12 steps gives that rate). A power of two (fix round 1, review M1): a mask, not a
-; divide (the held fire read cost 251 cycles a step with `divu #12`), and no odd gap where the
-; 16-bit counter wraps. Keyed to the step, not the frame or the call: every read of a step gets the
-; same, however many frames the step takes.
-GAME_FIRE_READ  EQU GAME_ROM+$70BC  ; the fire read's return address (the strig wrapper's caller)
+; With their hook groups off (v1.10 Plan 2) port 0 is REG_P1CNT as it is: no demo's pad (demo),
+; no player 2's pass (coop), no auto-fire (autofire).
+; Auto-fire (v0.10 Plan 5 Task 5; v1.10 Plan 5 Task 3, group autofire: CONFIGURE's AUTO FIRE and the
+; coin-op title's, the preserved block's KEEP_AUTOFIRE, config.asm, title.asm), on the player's read
+; alone (so never in the demo: its playback reads no pad, $1048's other half) and only for the play
+; loop's fire read: the fire routine $6470 calls the recorder's buttons half $1048, which reads them
+; through the menus' trigger helper $45AE (v110.FIRE read_ret: its `jsr $45AE.l` returns to
+; GAME_ROM + $105A), whose call of XC's strig leaves FIRE_AT_STRIG ($45BE, every trigger read's) on
+; top of the game's stack at this trap and GAME_FIRE_READ FIRE_READ_DEPTH (16) bytes above it (v0.10's
+; fire read sat at depth 0). The title, CONFIGURE, kakushi, CREDITS, the game over's countdown and
+; the name entry read through the same helper, from other places: they read as they are. While the
+; shot button is held -- Neo A, or Neo B with the swap on (GV_SWAP, $4A10C: the game swaps the
+; triggers after this read, at $105C) -- it reads released in every step whose number (the game's
+; step counter GV_FRAME, $4A0CA) is 7 modulo 8, so the game sees a press edge every 8 steps. Its fire
+; logic ($6470) queues a burst on a press edge and runs it 12 steps (v110.FIRE burst_steps: the
+; counter $90496 0-11), a press inside a burst queued: any 12 steps in a row hold an edge, so the
+; bursts run back to back, one every 12 steps, the fastest rate tapping gives (any period of 2-12
+; steps gives that rate). A power of two (v0.10's fix round 1, review M1): a mask, not a divide, and
+; no odd gap where the 16-bit counter wraps. Keyed to the step, not the frame or the call: every read
+; of a step gets the same, however many frames the step takes. AUTO FIRE off costs one byte test.
+    ifd     GRP_demo
+JOY_ALT         set 1               ; port 0 elsewhere at times: the demo's (nothing pressed) ...
+    endif
+    ifd     GRP_coop
+JOY_ALT         set 1               ; ... or player 2's pass (SHIM_COOP_PAD)
+    endif
+    ifd     GRP_autofire
+FIRE_AT_STRIG   EQU GAME_ROM+$45BE  ; the trigger helper's call of XC's strig (on top at the trap)
+GAME_FIRE_READ  EQU GAME_ROM+$105A  ; the fire read's: the recorder's call of the helper (v110.FIRE
+FIRE_READ_DEPTH EQU 16              ; read_ret), read_depth bytes above it (the helper's pushes)
 AUTOFIRE_PERIOD EQU 8               ; a press edge every 8 steps (a power of two: the mask below)
     if (AUTOFIRE_PERIOD&(AUTOFIRE_PERIOD-1))|(AUTOFIRE_PERIOD>12)|(AUTOFIRE_PERIOD<2)
     fail "iocs.asm: AUTOFIRE_PERIOD must be a power of two of 2-12 steps (inside the 12-step burst)"
+    endif
     endif
 Iocs_JOYGET:
     ifd     SHIM_TEST_RETURN
@@ -285,36 +407,98 @@ Iocs_JOYGET:
     endif
     addq.l  #1, SHIM_JOY_COUNT
     tst.l   d1
-    bne.s   .p2
-    tst.b   SHIM_COOP_PAD           ; the demo's stream, or player 2's pass (a byte: 4 cycles less
+    bne.w   .p2
+    ifd     JOY_ALT
+    tst.b   SHIM_COOP_PAD           ; the demo's pad, or player 2's pass (a byte: 4 cycles less
     bne.s   .alt                    ; than the demo's mode compare it replaced)
+    endif
+.pad:
     move.b  REG_P1CNT, d2           ; the player's pad
+    ifd     GRP_title
+    tst.w   SHIM_TITLE_ON
+    bne.s   .title                  ; the title waits (title.asm): its reads (below)
+.titled:
+    endif
 .fire:
+    ifd     GRP_autofire
     tst.b   SHIM_KEEP+KEEP_AUTOFIRE
-    beq.s   .read                   ; AUTO FIRE off (the demo's stream, .demo, never comes this way)
-    cmpi.l  #GAME_FIRE_READ, 4+56+6(sp) ; above the dispatcher's return address, the 56 bytes it
-    bne.s   .read                       ; saved and the trap's SR and PC: the wrapper's caller
+    beq.w   .read                   ; AUTO FIRE off (the demo's pad, .demo, never comes this way)
+    cmpi.l  #GAME_FIRE_READ, 4+56+6+FIRE_READ_DEPTH(sp) ; above the dispatcher's return address,
+    bne.w   .read                   ; the 56 bytes it saved and the trap's SR and PC: strig's caller,
+    cmpi.l  #FIRE_AT_STRIG, 4+56+6(sp)  ; and 16 bytes on, the helper's: the fire read
+    bne.w   .read
     moveq   #4, d3                  ; the shot: Neo A (REG_P1CNT bit 4) ...
     tst.w   GV_SWAP
     beq.s   .shot
     moveq   #5, d3                  ; ... or Neo B with the swap on
 .shot:
     btst    d3, d2
-    bne.s   .read                   ; not held (active low)
+    bne.w   .read                   ; not held (active low)
     moveq   #AUTOFIRE_PERIOD-1, d0
     and.w   GV_FRAME, d0            ; the step modulo 8
     subq.w  #AUTOFIRE_PERIOD-1, d0
-    bne.s   .read
+    bne.w   .read
     bset    d3, d2                  ; read released in this step: a press edge in the next
-    bra.s   .read
+    endif
+    bra.w   .read
+    ifd     JOY_ALT
 .alt:
+    ifd     GRP_coop
     btst    #COOP_PAD_P2_BIT, SHIM_COOP_PAD
     beq.s   .demo
     move.b  REG_P2CNT, d2           ; player 2's pass (coop.asm): its pad, AUTO FIRE as player 1's
     bra.s   .fire
+    endif
 .demo:
-    bsr     Demo_Pad                ; the demo's stream (demo.asm)
-    bra.s   .read
+    ifd     GRP_demo
+    bsr     Demo_Pad                ; the demo's: nothing pressed (demo.asm)
+    bra.w   .read
+    else
+    bra.s   .pad                    ; (no demo: the player's pad -- d2 read, never left unset:
+    endif                           ; the v1.10 co-op plan's Task 2, the gate's carried fix)
+    endif
+    ifd     GRP_title
+; The title waiting (SHIM_TITLE_ON, v1.10 Plan 5 Task 2: title.asm) where credits are counted (the
+; MVS without Free Play): the menus' SELECT and START reads answer 0 -- the pad's Up+Down (SELECT,
+; $461E: read as Down by the title) and Left+Right (START, $45E8: or'ed into the triggers) read as
+; nothing (a real stick presses neither; a keyboard-mapped pad could) -- and on the CREDITS page
+; (SHIM_TITLE_STATE TITLE_PAGE: the title still waiting, the countdown running) a start PLAYER_START
+; accepted (SHIM_START_REQ) is given to the page's trigger read (its `jsr (a4)`, $45AE, whose call
+; of XC's strig leaves TITLE_AT_STRIG on top of the game's stack at this trap and TITLE_AT_PAGE 16
+; bytes above it) as one press edge: A and B released in one read (TITLE_PAGE_EDGE), A pressed in
+; the next. The page then leaves (its own `rts`: cue $40, no credit), and the title's next pass
+; chooses START for the start the BIOS took the credit for. Elsewhere, as it is.
+.title:
+    bsr     Bios_Credits
+    tst.w   d0
+    bmi.w   .titled                 ; no credit counted (the AES, Free Play): every read as it is
+    moveq   #3, d0                  ; Up+Down (active low: both 0): SELECT, read as nothing
+    and.b   d2, d0
+    bne.s   .nosel
+    ori.b   #3, d2
+.nosel:
+    moveq   #$C, d0                 ; Left+Right: START, read as nothing
+    and.b   d2, d0
+    bne.s   .nostart
+    ori.b   #$C, d2
+.nostart:
+    cmpi.w  #TITLE_PAGE, SHIM_TITLE_STATE
+    blo.w   .titled
+    tst.w   SHIM_START_REQ
+    beq.w   .titled
+    cmpi.l  #TITLE_AT_STRIG, 4+56+6(sp) ; above the dispatcher's return address, the 56 bytes it
+    bne.w   .titled                     ; saved and the trap's SR and PC: the strig's caller,
+    cmpi.l  #TITLE_AT_PAGE, 4+56+6+16(sp)   ; and 16 bytes on, the trigger helper's: the page's
+    bne.w   .titled
+    ori.b   #$30, d2                ; the release: A and B up
+    cmpi.w  #TITLE_PAGE, SHIM_TITLE_STATE
+    bne.s   .press
+    move.w  #TITLE_PAGE_EDGE, SHIM_TITLE_STATE
+    bra.w   .titled
+.press:
+    bclr    #4, d2                  ; then A down: the page's press edge
+    bra.w   .titled
+    endif
 .p2:
     cmpi.l  #1, d1
     bne.s   .none
@@ -340,16 +524,11 @@ Iocs_JOYGET:
 ; _B_SUPER(a1): a1 = 0 enters supervisor mode (returns the old SSP, or -1 if already there),
 ; anything else goes back to user mode. The CPU stays in supervisor mode throughout (one
 ; stack, as on the X68000 where both keep the C stack): the mode is virtual (x68k_hle).
-; The game's V-blank wait $1F92 (the title, CONFIG, KAKUSI and GAME OVER loops: one pass a
-; frame) begins with _B_SUPER(0): there it is also a game step for the busy model (SE_TICK).
-GAME_VWAIT_TRAP EQU GAME_ROM+$1F98  ; $1F92's first trap #15 returns here (the text at GAME_ROM)
+; (v0.10's V-blank wait began with _B_SUPER(0) and gave the busy model its tick outside play here;
+; v1.10's blank wait $2FF62 has no trap: resume.asm Shim_BlankWait ticks, v1.10 Plan 4 Task 6.)
 Iocs_B_SUPER:
     move.l  a1, d0
     bne.s   .user
-    cmpi.l  #GAME_VWAIT_TRAP, 4+56+2(sp)    ; the trap's stacked PC, above the dispatcher's
-    bne.s   .enter                          ; return address and the 56 bytes it saved
-    SE_TICK
-.enter:
     tst.w   SHIM_SUPER
     bne.s   .already
     move.w  #1, SHIM_SUPER

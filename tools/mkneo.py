@@ -6,7 +6,7 @@ A 4,096-byte little-endian header, then the regions in the order P S M V1 V2 C:
   "NEO" 1, u32 sizes P S M V1 V2 C, u32 year, genre, screenshot, NGH, name (33 bytes),
   manufacturer (17 bytes), zero fill to 4,096.
 P is the cart's .p1 as MAME loads it (word-swapped, so a little-endian word at P+$108 is the NGH
-number); S and M as files; V1 the 4 MB V-ROM and V2 empty (the core then lets ADPCM-B read V1);
+number); S and M as files; V1 the cart's 16 MB V-ROM (adpcm.VROM_SIZE) and V2 empty (the core then lets ADPCM-B read V1);
 C the C1/C2 pair interleaved byte by byte, C1 on the even bytes. The NGH (0x0C68) is in none of the
 loader's quirk entries: no special chip, the plain cart.
 Input: the cart files tools/mkcart.py wrote in --build (build/neo).

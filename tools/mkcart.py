@@ -7,7 +7,8 @@ MAME's neogeo/aes drivers load carts through a software list (-cart1 <name>), so
   <build>/hash/neogeo.xml              a one-entry software list (-hashpath <build>/hash)
 Input: <build>/p1.bin, <build>/m1.bin; the C-ROM pair and the S-ROM from <gfx>/c1.bin, c2.bin,
 s1.bin (tools/mkgfx.py, make gfx); the V-ROM from --vrom (build/snd/vrom.bin, tools/mksound.py: the
-effects and tunes, 4 MB, one ymsnd:adpcma area that ADPCM-A and ADPCM-B both read).
+effects and tunes, adpcm.VROM_SIZE: 16 MB, one ymsnd:adpcma area that ADPCM-A and ADPCM-B both
+read; the stand-in set's V total, tools/mkstandin.py).
 The NGH number (the file prefix) is read from p1.bin's header (the word at $108, assembled from
 NGH_NUMBER in src/shim/neogeo.inc): one source.
 """
@@ -19,6 +20,9 @@ import sys
 import zipfile
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adpcm  # noqa: E402
+
 SOFTWARE = "chorensha"
 NGH_AT = 0x108       # the cartridge header's NGH word
 
@@ -26,7 +30,7 @@ P1_SIZE = 0x100000   # 1 MB: the whole P1 window ($000000-$0FFFFF), no bank swit
 S1_SIZE = 0x020000
 M1_SIZE = 0x020000
 M1_FIXED = 0x008000  # Z80 $0000-$7FFF: the only M-ROM window the driver uses
-V1_SIZE = 0x400000   # the V-ROM: 4 MB (tools/mksound.py)
+V1_SIZE = adpcm.VROM_SIZE   # the V-ROM: the stand-in set's V total, 16 MB (tools/mksound.py)
 C_SIZE = 0x100000    # per chip
 
 

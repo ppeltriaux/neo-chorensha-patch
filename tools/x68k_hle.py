@@ -1,75 +1,85 @@
-"""X68000 stand-in for the game's start-up at build time (Plan 2 Task 2; driven by preinit.py).
+"""X68000 stand-in for v1.10's start-up at build time (Plan 1 Task 6; driven by preinit.py).
 
 Runs the unpacked program (build/orig/sz2.bin, relocated to `base`) on Unicorn (M68000) from its
 entry to a resume point, servicing what Human68k, the IOCS ROM, MCDRV and XSP would do, and
 recording every call and every I/O write. Anything it does not know stops the run (HleError) with
 the call number or address.
 
-Memory, relative to the program base (the original's layout in MAME, `ram-census.md`; every part
-moves with the base, so two runs at different bases differ only at pointers):
+Memory, relative to the program base (v1.10's layout in MAME x68000, the program at $065AE0:
+tests/x68k/preinit_dump.lua's dump at the resume point; every part moves with the base, so two runs
+at different bases differ only at pointers):
 
-  base-$12D64  command line (LASCIIZ, empty)        COMMAND.X's buffer in the original run
-  base-$11E60  environment: size long $600, no strings ("/E:" area of COMMAND.X; the census saw
-               the startup copy 1 byte and clear one pointer: an empty environment)
-  base-$100    memory block + PSP (block end = RAM end, +$30/+$34 = bss start, +$80 "A:\\GAME\\",
-               +$C4 "sz2.x", as the startup read them in the census run)
-  base         text, data, bss ($2C098 bytes)
-  RAM end      base+$3AF0C0 (MAME's 4 MB machine: $400000 with the program at $50F40)
+  base-$2B904  command line (LASCIIZ, empty)        COMMAND.X's buffer in MAME's run
+  base-$2AA00  environment: size long $600, no strings (SHELL = COMMAND.X /P /E:4)
+  base-$100    memory block + PSP (block end = RAM end, +$30/+$34 = bss start, +$80 "A:\\CRS68K\\",
+               +$C4 "SZ2.X", as Human68k fills them; the program reads +$30, +$34, +$80, +$C4:
+               psp_reads)
+  base         text, data, bss ($92C0A bytes)
+  RAM end      base+$39A520 (MAME's 4 MB machine: $400000)
 
-The XC startup itself puts the C stack at bss end + $400 (64 KB) and the malloc arena after the
-environment copy; _SETBLOCK and the RAM end above are what make it land where the census saw it.
+Between the environment and the PSP, MAME has MCDRV068crs.x resident (CRS68K.BAT: -K -B128): not
+the program's memory; the stand-in keeps only its ID and long before a fake handler (below). The
+XC startup puts the C stack at bss end + $400 (64 KB) and the malloc arena after the environment
+copy; _SETBLOCK and the RAM end above are what make it land where MAME has it. The start-up
+unpacks assets.tgz into that arena (miniz, run as 68000 code here) with graphic VRAM as its work
+area (GVRAM_MODES).
 
-System state the program sees (each choice is the one the original makes on a stock 10 MHz
-X68000 with this disk, AUTOEXEC.BAT = `sys\\mcdrv -B32`, `cd GAME`, `sz2`):
+System state the program sees (each choice is the one v1.10 meets in MAME x68000 -bios ipl10 with
+its own disk: CONFIG.SYS DEVICE = \\SYS\\FLOAT2.x, AUTOEXEC.BAT `cd CRS68K`, CRS68K.BAT):
 
 - User mode at entry; _B_SUPER/_SUPER switch a virtual mode flag (the CPU itself runs in
   supervisor mode throughout: one stack, as on the X68000 where both calls keep the C stack).
-  The old SSP they return is $8364 (Human68k's, as MAME's run stored it at $1606/$2002).
-- MCDRV is resident: the trap #4 vector points to a handler preceded by its 8-byte ID (copied
-  from the user's SYS/MCDRV.X: MCDRV_ID) and the long $00600000 (what the census run's detect
-  stored at $179B8; the game only tests its sign). Trap #4 calls are recorded and return d0 = 0.
-- MFP GPIP bit 4 (V-DISP) and bit 7 (H-SYNC) follow a read-count clock: 468 reads of vertical
-  blank (bit 4 = 0), 4276 reads of display (bit 4 = 1); bit 7 is set on one read in 8. One read
-  stands for one pass of the game's polling loop ($1FAE: addq.l/btst.b #4,abs.l/bne = 38 cycles
-  = 3.8 us at 10 MHz): 512 display lines and 56 blank lines of 31.75 us (31 kHz, 55.46 Hz), and
-  8 reads per H period. The CPU-power test $4A5E counts one display period: 4276 x 0.297 / 10 =
-  127 <= 130 (126% printed as the CPU power, integer maths), so main sets $221F4 = 2 and XSP mode 2,
-  as the census dumps show for the stock machine. $192C waits for 7 H-sync pulses the same way.
+  The old SSP they return is $8364 (Human68k's, as MAME's PSP holds it).
+- MCDRV is resident: the trap #4 vector points to a handler preceded by the 12 bytes v1.10's detect
+  ($2F9A6) reads: "-MCDRV0-" and the long $00680001 (copied from the disk's MCDRV068crs.x:
+  MCDRV_ID). Trap #4 calls are recorded and return d0 = 0 (the start-up makes none).
+- No PCM8A: the trap #2 vector is 0, as in MAME; PCM8A's probe ($2FF06) then reads the IPL ROM's
+  last bytes (ROM_TAIL) and finds no ID.
+- MFP GPIP bit 4 (V-DISP) and bit 7 (H-SYNC) follow a clock in CPU cycles, advanced at each GPIP
+  read by one pass of the loop that reads it (GPIP_LOOPS): 56 blank and 512 display lines of
+  31.75 us (31 kHz, 55.46 Hz), an H-sync pulse every 31.75 us. The CPU-power test ($2FF80) counts
+  one display period: 294 passes, 100%, so main picks XSP mode 2 ($4A100 = 2) as MAME did. The CRTC
+  setter ($2FA5C) waits for 7 H-sync pulses the same way.
 - MPU type byte $CBC = 0 (68000), read by FLOAT2.
 - FLOAT2.X is loaded from the disk (SYS) and its own code serves every $FExx call; its clock
-  (_GETDATE/_GETTIME) reads the census runs' boot time (see CLOCK_DATE): the random table at
-  $1F62C then matches the census dumps word for word.
-- _CRTMOD(10) leaves CRTC R20's low byte at $10 (IPL ROM table); the game reads it back.
+  (_GETDATE/_GETTIME) reads a fixed time (CLOCK_DATE: FLOAT2 seeds its own __RND with it, which
+  v1.10 never calls). IOCS _ONTIME gives MAME's time since power-on (ONTIME_CS: clock()'s start).
+- _CRTMOD 12 (the loading screen) and 10 (the game) leave CRTC R20's low byte at $15 and $10 (IPL
+  ROM table); the game reads it back ($2FA6E). Mode 12 maps graphic VRAM as memory (GVRAM_MODES).
+- No key, no stick: _JOYGET gives $FF, _BITSNS 0 (MAME's run has no input).
+- _DSKFRE: the image's free bytes (DSKFRE), which the start-up prints.
 
 I/O: every write to $E00000-$EFFFFF goes to a shadow and to io_writes, in order. Reads return:
 GPIP from the clock above; text VRAM, palettes, sprite/BG/PCG and the registers in
-IO_SHADOW_READ what was written last (palettes: $641A copies the text palette it loaded into the
-graphic palette). Two registers are read before the game wrote them. CRTC R21 $E8002A (saved
-into $1942 and restored around the text clear $1888) holds what the IPL ROM left there, $0033
-(IO_BOOT, measured in MAME x68000: the lock-step found the game's saved copy differing when this
-gave 0, docs/notes/lockstep.md). System port 4 $E8E007 ($19DC, bit 1 set then cleared) gives 0
-(power-on value not modelled; it only goes back to the port). Any other I/O read stops the run.
+IO_SHADOW_READ what was written last. Two registers are read before the game wrote them: CRTC R21
+$E8002A (the text clear $2F2AE saves and restores it) holds what the IPL ROM left there, $0033,
+and system port 4 $E8E007 the IOCS's boot value $08 (IO_BOOT, measured in MAME x68000). Any other
+I/O read stops the run.
 
 IOCS calls (trap #15, d0 = number) and what they do here: _B_SUPER $81 (the virtual mode; old
 SSP or -1), _CRTMOD $10 (R20 above), _TPALET2 $14 and _SPALET $CF (palette read/write on the
 shadow; writes also go to io_writes with "via"; d0 = the colour before), _B_INTVCS $80 (vector
 recorded; old handler returned), _B_BPEEK $82 / _B_LPEEK $84 (memory read, a1 advanced),
 _PRIORITY $92 (video controller R1), _SP_ON $C1 / _SP_OFF $C2 / _BGCTRLST $CA (BG control
-$EB0808 bits), _G_CLR_ON $90, _SKEY_MOD $7D, _OS_CUROF $AF (d0 = 0), _BGTEXTGT $CE (d1 = BG text
-page, d2 = x, d3 = y, each 0-63: d0.w = the word at $EBC000 + page * $2000 + (y * 64 + x) * 2,
-what the game wrote there; a cell never written stops the run). The register writes a
-call stands for go to io_writes ("via" = the call) and the effects not modelled are named in the
-call's "unmodelled" (see BG_CTRL). Every logged event (DOS, IOCS, XSP, MCDRV, FLOAT calls, I/O
-writes, vector installs) carries "seq", one counter over the run: merging the lists by seq gives
-the order things happened in. DOS calls: file calls on
-GAME read-only (_OPEN/_READ/_SEEK/_CLOSE, _IOCTRL mode 0), console output (_WRITE to 1/2,
-_PRINT) collected, _SETBLOCK on the program's block against the RAM end ($81 + the largest
-size when too big), _SUPER (virtual mode), _INTVCS (recorded in interrupts), _GETPDB,
-_GETDATE/_GETTIME (the clock), _CONCTRL (recorded). XSP's C entries are not run: each call is
-recorded with its arguments (XSP199.MAN), and returns what XSP would (void, or 0 missed blanks).
+$EB0808 bits), _G_CLR_ON $90, _SKEY_MOD $7D, _OS_CUROF $AF (d0 = 0), _BITSNS $04, _JOYGET $3B,
+_ONTIME $7F, _BGTEXTGT $CE (d1 = BG text page, d2 = x, d3 = y, each 0-63: d0.w = the word the game
+wrote at $EBC000 + page * $2000 + (y * 64 + x) * 2; a cell never written stops the run). The
+register writes a call stands for go to io_writes ("via" = the call) and the effects not modelled
+are named in the call's "unmodelled" (see BG_CTRL). Every logged event (DOS, IOCS, XSP, MCDRV,
+FLOAT calls, I/O writes, vector installs) carries "seq", one counter over the run: merging the
+lists by seq gives the order things happened in. DOS calls: file calls on CRS68K read-only
+(_OPEN/_READ/_SEEK/_CLOSE, _IOCTRL mode 0; the members of assets.tgz, which the import unpacked
+beside the disk's files, are hidden: the floppy holds only the archive), _NAMECK (the full name,
+the current directory A:\\CRS68K), _DSKFRE, console output (_WRITE to 1/2, _PRINT) collected,
+_SETBLOCK on the program's block against the RAM end ($81 + the largest size when too big), _SUPER
+(virtual mode), _INTVCS (recorded in interrupts), _GETPDB, _GETDATE/_GETTIME (the clock), _CONCTRL
+(recorded). XSP is not run: a call to one of its entries (tools/v110.py XSP_ENTRIES) is recorded
+with its arguments and returns at once (the start-up's are all void: XSP_VOID); any other address
+of XSP's text that runs stops the run. Interrupts are not run either (XSP's V-DISP handler and the
+game's per-blank routine it calls: MAME runs them during the start-up, preinit's check lists what
+that changes).
 
-After the resume point, call() runs one game function from the state run() left (preinit.py: the
-game-start background loader, to learn what its _BGTEXTGT reads give).
+After the resume point, call() runs one game function from the state run() left.
 """
 import os
 import struct
@@ -93,20 +103,24 @@ AREGS = [UC_M68K_REG_A0, UC_M68K_REG_A1, UC_M68K_REG_A2, UC_M68K_REG_A3, UC_M68K
          UC_M68K_REG_A5, UC_M68K_REG_A6, UC_M68K_REG_A7]
 REG_NAMES = ["d%d" % i for i in range(8)] + ["a%d" % i for i in range(7)]
 
-# Layout relative to the base (see the module docstring)
-CMDLINE_OFF = -0x12D64
-ENV_OFF = -0x11E60
+# Layout relative to the base (see the module docstring): v1.10 in MAME x68000, the program at
+# $065AE0 (tests/x68k/preinit_dump.lua's dump at the resume point)
+CMDLINE_OFF = -0x2B904
+ENV_OFF = -0x2AA00
 ENV_SIZE = 0x600
 PSP_OFF = -0x100
-RAM_END_OFF = 0x3AF0C0
+RAM_END_OFF = 0x39A520                    # the memory block's end: $400000 (4 MB) in MAME
 BELOW_BASE = CMDLINE_OFF                  # lowest base-relative address the stand-in sets up
+GAME_DIR = "CRS68K"                       # the game's folder on the disk (A:\CRS68K\)
+PROGRAM = b"SZ2.X"                        # the program's name in the PSP
 
 SSP_VALUE = 0x8364                        # Human68k's SSP, returned by _B_SUPER/_SUPER
 MCDRV_ENTRY = 0x10000                     # absolute: the fake MCDRV's trap #4 handler
-MCDRV_LONG = 0x00600000                   # the long before it (returned by the game's detect)
-# MCDRV's ID, the 8 bytes before that long (what the game's detect compares): copied from the
-# user's driver, (file under the disk's root, offset, size, SHA1)
-MCDRV_ID = ("SYS/MCDRV.X", 227, 8, "975aca9c8c79cbd65f03cf47648a17535dab40b2")
+# The 12 bytes before MCDRV's handler: its ID "-MCDRV0-" (what the game's detect $2F9A6 compares)
+# and the long it returns ($00680001), copied from the disk's driver (CRS68K.BAT: MCDRV068crs.x
+# -K -B128, resident before SZ2.X; its text starts with them, the handler right after):
+# (file under the disk's root, offset, size, SHA1)
+MCDRV_ID = ("CRS68K/MCDRV068crs.x", 0x40, 12, "8261551287dff5466cb4c99ccfe6ed27f652c4e2")
 FAKE_OLD_VECTOR = 0x00FF0000              # "previous handler" returned by DOS _INTVCS
 
 # FLOAT2.X (CONFIG.SYS DEVICE = \SYS\FLOAT2.x): loaded at a fixed address below the program,
@@ -123,39 +137,85 @@ MPU_TYPE_ADDR = 0xCBC                     # IOCS work: MPU type byte, 0 = 68000
 CLOCK_DATE = (1 << 16) | (2026 - 1980) << 9 | 10 << 5 | 19     # _GETDATE: weekday, y, m, d
 CLOCK_TIME = 14 << 11 | 1 << 5 | 38 // 2                       # _GETTIME: h, m, s/2
 
+# IOCS _ONTIME ($7F): time since power-on (d0 1/100 s, d1 days). v1.10's XC startup reads it once
+# for clock() ($3B844, its start kept at $921CC). MAME's run reaches it 20.50 s after power-on
+# (clock()'s start $802 in the dump at the resume point): the stand-in answers that.
+ONTIME_CS, ONTIME_DAYS = 0x802, 0
+
+# DOS _DSKFRE on drive A: (v1.10's $C48 prints the free bytes and warns under 128 KB): the image's
+# FAT12 (1,024-byte sectors, one per cluster, 1,221 clusters) has 151 free clusters (CH68_110.xdf as
+# published; tests/tools/test_preinit.py recounts them from the image). Nothing is written to the
+# disk before the title, so the start-up sees these.
+DSKFRE = {"free": 151, "total": 1221, "spc": 1, "bps": 1024}
+
+# IOCS _JOYGET ($3B): nothing pressed (all bits 1), as in MAME's run (no input). The start-up reads
+# the stick through it ($45AE): main's kakushi check at $3E70 wants 3 there.
+JOY_IDLE = 0xFF
+
 MEM_TOP = 0xC00000                        # RAM mapped [0, $C00000)
 IO_LO, IO_HI = 0xE00000, 0xF00000         # I/O: recorded shadow
 LOW_HOOK = 0x10100                        # [0, here): vectors, IOCS/Human work, the fake MCDRV
+TRAP2_VECTOR = 0x88                       # trap #2 (PCM8A's): 0 in MAME's run (no PCM8A resident)
+# The 68000 drives 24 address lines: the PCM8A probe ($2FF06) reads the 16 bytes before the trap #2
+# handler, from $FFFFFFF0, which the machine sees as $FFFFF0, the IPL ROM's last bytes (zero in
+# MAME's ipl10). Unicorn sees 32 bits: [ROM_TAIL, 2^32) answers those reads (logged), nothing else.
+ROM_TAIL = 0xFFFFFFF0
+ROM_TAIL_PAGE = 0xFFFFF000
+ROM_TAIL_VALUE = 0
 
 EXCP_RTE = 0x100                          # QEMU's m68k "exception" for rte
 
 GPIP = 0xE88001
-VBLANK_READS, VDISP_READS = 468, 4276
-HSYNC_READS = 8                           # one H period (31.75 us) per 8 reads, bit 7 set on 1
+# The GPIP clock (module docstring): CPU cycles at 10 MHz, advanced at each read of GPIP by the
+# cycles of one pass of the loop that reads it. 56 blank and 512 display lines of 31.75 us (v0.10's
+# calibration: 468 and 4276 passes of a 38-cycle loop), one H-sync pulse of 38 cycles every 304.
+VBLANK_CYCLES, FRAME_CYCLES = 468 * 38, (468 + 4276) * 38
+H_CYCLES, HSYNC_CYCLES = 8 * 38, 38
+# v1.10's GPIP read sites (inventory: the only ones outside XSP) and one pass of each loop's cycles:
+# btst.b #n,abs.l (20) + a taken bcc (10); the CPU-power loop $2FFA6-$2FFD8: addq.l, cmp.l #imm,
+# bge (8 + 14 + 8), 8 x (mulu.w d2,d2 + addq.l #1,d2), btst, bne (20 + 10), with mulu = 38 + 2 per
+# bit set in its operand: 494-558 a pass, 556 on average over one display period. The stand-in
+# counts 294 passes: 100% printed (294 x 1401 >> 12), so main picks XSP mode 2 ($4A100 = 2) as MAME's
+# run did. MAME counts 290-292 (it prints 99%: its stdout count at the resume point is one character
+# short): its display period is under 1% shorter than this clock's (v0.10's calibration), which
+# changes nothing but that digit (preinit.EXPECTED_MAME_MISMATCHES). By routine, not by instruction:
+# Unicorn's pc at an I/O access can be the start of the block holding it, before the loop (from, to,
+# cycles). A read anywhere else stops the run.
+GPIP_LOOPS = [
+    (0x2FA5C, 0x2FAFE, 30),     # the CRTC setter: 7 H-sync pulses (bit 7 set, then clear)
+    (0x2FF62, 0x2FF7E, 30),     # wait n vertical blanks
+    (0x2FF80, 0x2FF9E, 30),     # the CPU-power test: to the start of a display period
+    (0x2FFA6, 0x2FFDA, 556),    # the CPU-power loop
+]
 
 # Human68k IOCTRL(0, handle) device information for the standard handles, as the original run
 # stored them at $2BC74 (CON in, CON out, CON err, AUX, PRN: bit 7 = character device).
 STD_DEVINFO = {0: 0xC1, 1: 0xC2, 2: 0xC2, 3: 0xC0, 4: 0xC0}
 FIRST_FH, LAST_FH = 5, 14                 # CONFIG.SYS FILES = 15
 
-XSP_ARGS = {      # XSP199.MAN signatures; every argument is pushed as a long (XC); (name, kind)
-    "xsp_on": [], "xsp_off": [], "xsp_out": [],
+# XSP's C entries ("c": every argument pushed as a long), by name or "$<offset>" (tools/v110.py
+# XSP_ENTRIES: v1.10's XSP is newer than 1.99, xsp_objdat_set takes one pointer): (name, kind).
+# The register ("asm") and no-argument ("none") entries read nothing from the stack.
+XSP_ARGS = {
     "xsp_pcgdat_set": [("pcg", "ptr"), ("alt", "ptr"), ("size", "int")],
-    "xsp_mask_set": [("mask", "ptr")],
     "xsp_mode2": [("mode", "int")],
-    "xsp_objdat_set": [("frm", "ptr"), ("ref", "ptr")],
+    "xsp_objdat_set": [("ref", "ptr")],
     "xsp_vsync": [("n", "int")],
-    "xsp_set": [("x", "short"), ("y", "short"), ("pt", "short"), ("info", "short")],
-    "xobj_set": [("x", "short"), ("y", "short"), ("pt", "short"), ("info", "short")],
-    "xsp_set_st": [("st", "ptr")],
-    "xobj_set_st": [("st", "ptr")],
-    "xsp_divy_set2": [("div_y1", "int"), ("div_y2", "int"), ("div_y3", "int")],
-    "xsp_wpoke": [("dest", "ptr"), ("data", "short")],
     "xsp_vertical": [("flag", "int")],
-    "xsp_wtrans": [("chain", "ptr")],
+    "$2CBDA": [("n", "int")],
+    "$2CE6C": [("proc", "ptr")],
+    "$2CE98": [("flag", "int")],
+    "$2CEC0": [("h", "int")],
+    "$2CF24": [("n", "int")],
+    "$2CF3A": [("param", "ptr")],
 }
+# What an XSP call returns during the start-up: None for void (d0 left as it is: the "none"
+# entries keep every register), else d0. Anything else stops the run (HleError).
+XSP_VOID = {"xsp_on", "xsp_off", "xsp_pcgdat_set", "xsp_mode2", "xsp_objdat_set", "xsp_vertical",
+            "$2CE6C", "$2CE76", "$2CE98", "$2CEC0", "$2CF24"}
 # XSP's own vectors (inventory.md, hardware notes): what xsp_on installs on the original.
-XSP_ON_VECTORS = [("xsp_on: MFP V-DISP vector $118", 0xEA8), ("xsp_on: CRTC raster vector $138", 0x1112)]
+XSP_ON_VECTORS = [("xsp_on: MFP V-DISP vector $118", 0x2E0CA),
+                  ("xsp_on: CRTC raster vector $138", 0x2E2A2)]
 
 IO_SHADOW_READ = {   # registers whose read gives back the last value written (power-on 0)
     0xE8E007: "system port 4 (read-modify-write of bit 1 around the CRTC set-up, $19DC/$19E6)",
@@ -169,15 +229,21 @@ IO_SHADOW_READ = {   # registers whose read gives back the last value written (p
 # write tap from power-on sees the IPL write $0033 to R21 at $FF63C4/$FF63DC/$FF65D8; the IOCS's
 # later byte writes (mask $FF00) go to the high byte and end at $00; R21 reads $0033 when the
 # program has loaded, and the game's saved copy $1942 holds $0033 in the lock-step's record).
-IO_BOOT = {0xE8002A: 0x00, 0xE8002B: 0x33}
+# System port 4 $E8E007: the IOCS writes $08 there at boot (MAME, frame 20: $0808 under mask $00FF);
+# v1.10's CRTC setter reads it back at $2FAE8/$2FAF2 (bit 1 set or cleared), as MAME's run shows ($08).
+IO_BOOT = {0xE8002A: 0x00, 0xE8002B: 0x33, 0xE8E007: 0x08}
 
 
 # BG data: text pages 0 and 1, 64 x 64 words each (pattern, palette, flips), what _BGTEXTGT reads.
 BG_DATA = 0xEBC000
 BG_PAGE_SIZE = 0x2000
-# Graphic VRAM: mapped only while call() runs game code that draws there (the game-start
-# background builder); the start-up never touches it.
+# Graphic VRAM: mapped while call() runs game code that draws there (gvram=True), and while the
+# 65,536-colour mode 12 is set (_CRTMOD 12 maps, any other mode unmaps): there the 512 KB of
+# graphic VRAM ($C00000-$C7FFFF) holds one whole word a pixel, plain memory, and v1.10's start-up
+# uses it as the work area of its unpacker (the bump allocator $0 hands miniz pieces of it: the
+# inflate state, the dictionary). Outside these, any access to it stops the run.
 GVRAM_LO, GVRAM_SIZE = 0xC00000, 0x200000
+GVRAM_MODES = {0x0C: 0x80000}             # _CRTMOD mode -> graphic VRAM bytes that act as memory
 CALL_STOP = FLOAT2_REQ + 0xC0             # call(): the return address it stops at (a nop)
 
 # Hardware the IOCS ROM sets for a call: the register writes the stand-in models go to io_writes
@@ -188,9 +254,11 @@ CALL_STOP = FLOAT2_REQ + 0xC0             # call(): the return address it stops 
 BG_CTRL = 0xEB0808
 VC_R1 = 0xE82500
 
-# _CRTMOD: CRTC R20 low byte the IPL ROM sets per mode (its CRTC table: every 256x256 31 kHz
-# entry has R20 = $x310). Only the byte the game reads back is modelled.
-CRTMOD_R20 = {0x0A: 0x10}
+# _CRTMOD: CRTC R20 low byte the IPL ROM sets per mode (its CRTC table, as MAME x68000 ipl10 writes
+# it: mode 10, 256x256 31 kHz, $0310; mode 12, 512x512 31 kHz, $0315, then $0B into the high byte).
+# Only the byte the game reads back is modelled (v1.10 reads it at $2FA6E, the start-up's mode 12
+# for the loading screen, mode 10 before the title).
+CRTMOD_R20 = {0x0A: 0x10, 0x0C: 0x15}
 
 # DOS calls that only set console state: recorded with the words they take, return 0.
 DOS_SIMPLE = {
@@ -213,17 +281,20 @@ class HleError(RuntimeError):
     pass
 
 
-def resolve(game_dir, name):
-    """Human68k path (bytes) -> file under `game_dir` (= A:\\GAME), case-insensitive; None if it
-    does not exist or lies outside GAME."""
+def resolve(game_dir, name, hidden=()):
+    """Human68k path (bytes) -> file under `game_dir` (= A:\\CRS68K), case-insensitive; None if it
+    does not exist, lies outside CRS68K or is `hidden` (relative paths, "/", upper case: files
+    the import unpacked from assets.tgz, which the floppy itself does not hold)."""
     s = name.split(b"\0")[0].decode("cp932", "replace").replace("/", "\\")
     if len(s) >= 2 and s[1] == ":":
         s = s[2:]
     parts = [p for p in s.split("\\") if p not in ("", ".")]
     if s.startswith("\\"):
-        if not parts or parts[0].upper() != "GAME":
+        if not parts or parts[0].upper() != GAME_DIR:
             return None
         parts = parts[1:]
+    if "/".join(parts).upper() in hidden:
+        return None
     cur = game_dir
     for p in parts:
         try:
@@ -253,11 +324,17 @@ def s32(v):
 
 class X68k:
     def __init__(self, image, meta, base, game_dir, xsp_entries, resume_off, xsp_text=None,
-                 float2=None, timeout_s=300, mcdrv_id=None):
+                 float2=None, timeout_s=300, mcdrv_id=None, hidden=()):
         self.image, self.meta, self.base, self.game_dir = image, meta, base, game_dir
-        # MCDRV's ID: given, or read from the disk the game is on (<game_dir>/../SYS/MCDRV.X)
+        self.hidden = {h.upper() for h in hidden}
+        # MCDRV's ID and long: given (12 bytes), or read from the disk the game is on (MCDRV_ID)
         self.mcdrv_id = self.read_mcdrv_id(game_dir) if mcdrv_id is None else bytes(mcdrv_id)
-        self.xsp_by_off = {off: name for name, off in xsp_entries.items()}
+        if len(self.mcdrv_id) != 12:
+            raise ValueError("MCDRV's ID and long: 12 bytes, not %d" % len(self.mcdrv_id))
+        # XSP's entry points: {offset: (name, convention)} (tools/v110.py XSP_ENTRIES' form); a
+        # name of None is logged as "$<offset>"
+        self.xsp_by_off = {off: (name or "$%X" % off, conv)
+                           for off, (name, conv) in xsp_entries.items()}
         self.xsp_text = xsp_text
         self.resume_off = resume_off
         self.timeout_s = timeout_s
@@ -269,7 +346,8 @@ class X68k:
         self.mcdrv_calls, self.float_calls, self.interrupts = [], [], []
         self.io_writes, self.io_reads, self.console = [], {}, []
         self.low_reads = {}
-        self.gpip_t = 0
+        self.psp_reads = {}                # PSP offset -> reads (the program's own block header + PDB)
+        self.gpip_t = 0                    # the GPIP clock: cycles
         self.io = bytearray(IO_HI - IO_LO)
         self.io_written = bytearray(IO_HI - IO_LO)
         for a, v in IO_BOOT.items():
@@ -286,10 +364,13 @@ class X68k:
         mu.ctl_set_cpu_model(UC_CPU_M68K_M68000)
         mu.mem_map(0, MEM_TOP)
         mu.mmio_map(IO_LO, IO_HI - IO_LO, self._io_read, None, self._io_write, None)
+        mu.mmio_map(ROM_TAIL_PAGE, 0x100000000 - ROM_TAIL_PAGE, self._rom_read, None,
+                    self._rom_write, None)
         self._load()
         mu.hook_add(UC_HOOK_INTR, self._intr)
         mu.hook_add(UC_HOOK_MEM_UNMAPPED, self._unmapped)
         mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._low, begin=0, end=LOW_HOOK - 1)
+        mu.hook_add(UC_HOOK_MEM_READ, self._psp_read, begin=self.psp, end=self.psp + 0xFF)
         # a (no-op) memory hook on the I/O range makes Unicorn keep the PC exact for the I/O
         # callbacks, so each recorded I/O access carries the pc of its instruction
         mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, _nop, begin=IO_LO, end=IO_HI - 1)
@@ -305,8 +386,9 @@ class X68k:
 
     @staticmethod
     def read_mcdrv_id(game_dir):
-        """MCDRV's ID from the user's disk: MCDRV_ID's bytes of SYS/MCDRV.X beside `game_dir` (any
-        case), checked by SHA1 (ValueError naming the file otherwise)."""
+        """MCDRV's ID and long from the disk: MCDRV_ID's bytes of the driver, under the disk's root
+        (the folder above `game_dir`, any case), checked by SHA1 (ValueError naming the file
+        otherwise)."""
         name, at, n, sha1 = MCDRV_ID
         cur = os.path.dirname(os.path.abspath(game_dir))
         for part in name.split("/"):
@@ -335,11 +417,11 @@ class X68k:
         mu.mem_write(psp + 0x20, struct.pack(">I", self.cmdline))
         bss = b + m["text"] + m["data"]
         mu.mem_write(psp + 0x30, struct.pack(">II", bss, bss))
-        mu.mem_write(psp + 0x80, b"A:\\GAME\\\0")
-        mu.mem_write(psp + 0xC4, b"sz2.x\0")
+        mu.mem_write(psp + 0x80, b"A:\\" + GAME_DIR.encode() + b"\\\0")
+        mu.mem_write(psp + 0xC4, PROGRAM + b"\0")
         # the resident MCDRV: trap #4 vector, its ID and the long before the handler
         mu.mem_write(0x90, struct.pack(">I", MCDRV_ENTRY))
-        mu.mem_write(MCDRV_ENTRY - 12, self.mcdrv_id + struct.pack(">I", MCDRV_LONG))
+        mu.mem_write(MCDRV_ENTRY - 12, self.mcdrv_id)
         mu.mem_write(MCDRV_ENTRY, b"\x4e\x73")                          # rte (never run)
         mu.reg_write(UC_M68K_REG_SR, 0x2000)
         mu.reg_write(UC_M68K_REG_A0, psp)
@@ -484,9 +566,8 @@ class X68k:
         """Run the game's function at base-0 `off` from the current state (after run()): `args`
         pushed as longs (XC), until it returns; d0. With `gvram`, graphic VRAM is mapped (plain
         memory) for code that draws there."""
-        if gvram and not getattr(self, "gvram_mapped", False):
-            self.mu.mem_map(GVRAM_LO, GVRAM_SIZE)
-            self.gvram_mapped = True
+        if gvram:
+            self._gvram(GVRAM_SIZE)
         self.mu.mem_write(CALL_STOP, b"\x4e\x71")
         sp = self.reg(UC_M68K_REG_A7)
         for v in reversed(list(args)):
@@ -509,6 +590,10 @@ class X68k:
 
     # --- hooks -------------------------------------------------------------------------------
 
+    def _psp_read(self, uc, access, addr, size, value, _):
+        k = "+$%02X" % (addr - self.psp)
+        self.psp_reads[k] = self.psp_reads.get(k, 0) + 1
+
     def _unmapped(self, uc, access, addr, size, value, _):
         self.fail("unmapped access $%X (size %d)" % (addr, size))
         return False
@@ -517,19 +602,35 @@ class X68k:
         if access == UC_MEM_WRITE:
             self.fail("write to system memory $%X" % addr)
             return
-        if addr in (0x90, MPU_TYPE_ADDR) or MCDRV_ENTRY - 12 <= addr < MCDRV_ENTRY:
+        if addr in (0x90, TRAP2_VECTOR, MPU_TYPE_ADDR) or MCDRV_ENTRY - 12 <= addr < MCDRV_ENTRY:
             key = "$%X" % addr
             self.low_reads[key] = self.low_reads.get(key, 0) + 1
             return
         self.fail("read of system memory $%X" % addr)
 
+    def _rom_read(self, uc, off, size, _):
+        a = ROM_TAIL_PAGE + off
+        if a < ROM_TAIL:
+            self.fail("read of $%X (the IPL ROM, not modelled)" % a)
+            return 0
+        key = "IPL ROM $%X" % (a & 0xFFFFFF)
+        self.low_reads[key] = self.low_reads.get(key, 0) + 1
+        return ROM_TAIL_VALUE
+
+    def _rom_write(self, uc, off, size, value, _):
+        self.fail("write to $%X (the IPL ROM)" % (ROM_TAIL_PAGE + off))
+
     def _io_read(self, uc, off, size, _):
         a = IO_LO + off
         if a == GPIP and size == 1:
-            t = self.gpip_t % (VBLANK_READS + VDISP_READS)
-            self.gpip_t += 1
-            v = self.io[off] & ~0x90 | (0x10 if t >= VBLANK_READS else 0) | \
-                (0x80 if self.gpip_t % HSYNC_READS == 0 else 0)
+            cost = next((c for lo, hi, c in GPIP_LOOPS if lo <= self.pc_off() < hi), None)
+            if cost is None:
+                self.fail("GPIP read at $%X: its loop's cycles not modelled" % self.pc_off())
+                return 0
+            t = self.gpip_t
+            self.gpip_t += cost
+            v = self.io[off] & ~0x90 | (0x10 if t % FRAME_CYCLES >= VBLANK_CYCLES else 0) | \
+                (0x80 if t % H_CYCLES >= H_CYCLES - HSYNC_CYCLES else 0)
             self._count_read(a)
             return v
         if all(a + i in IO_SHADOW_READ or any(lo <= a + i < hi for lo, hi, _ in IO_SHADOW_RANGES)
@@ -556,16 +657,22 @@ class X68k:
 
     def _xsp(self, uc, addr, size, _):
         off = addr - self.base
-        name = self.xsp_by_off.get(off)
-        if name is None:
-            self.fail("XSP code executed at $%X (not a C entry)" % off)
+        if off not in self.xsp_by_off:
+            self.fail("XSP code executed at $%X (not an entry)" % off)
             return
+        name, conv = self.xsp_by_off[off]
         sp = self.reg(UC_M68K_REG_A7)
         ret = self.r32(sp)
         args = {}
-        for i, (an, kind) in enumerate(XSP_ARGS[name]):
-            v = self.r32(sp + 4 + 4 * i)
-            args[an] = self.rel(v) if kind == "ptr" else s16(v) if kind == "short" else s32(v)
+        if conv == "c":
+            for i, (an, kind) in enumerate(XSP_ARGS.get(name, ())):
+                v = self.r32(sp + 4 + 4 * i)
+                args[an] = self.rel(v) if kind == "ptr" else s16(v) if kind == "short" else s32(v)
+            if name not in XSP_ARGS and name not in XSP_VOID:
+                self.fail("XSP %s: arguments not modelled" % name)
+                return
+        elif conv == "asm":
+            args = {r: self.reg(DREGS[i]) for i, r in enumerate(("d0", "d1", "d2", "d3"))}
         r = self._xsp_ret(name, args)
         if r is False:
             return
@@ -581,12 +688,10 @@ class X68k:
         self.setreg(UC_M68K_REG_PC, ret)
 
     def _xsp_ret(self, name, args):
-        """What XSP returns (XSP199.MAN): void calls None; xsp_vsync the missed blanks (0)."""
-        if name in ("xsp_on", "xsp_off", "xsp_pcgdat_set", "xsp_mask_set", "xsp_mode2",
-                    "xsp_objdat_set", "xsp_vertical", "xsp_divy_set2", "xsp_wtrans"):
+        """What XSP returns during the start-up: void calls None (XSP_VOID); anything else stops
+        the run (its value not modelled)."""
+        if name in XSP_VOID:
             return None
-        if name == "xsp_vsync":
-            return 0
         self.fail("XSP %s during the start-up: return value not modelled" % name)
         return False
 
@@ -683,7 +788,7 @@ class X68k:
         if mode & 3:
             self.fail("_OPEN %r for writing (the disk is served read-only)" % raw)
             return 0
-        path = resolve(self.game_dir, raw)
+        path = resolve(self.game_dir, raw, self.hidden)
         if path is None:
             rec["file"] = None
             return -2                         # file not found
@@ -774,7 +879,7 @@ class X68k:
             return 0
         avail = self.ram_end - ptr
         if size > avail:
-            return s32(0x81000000 | avail)    # not enough memory: $81 + the largest size
+            return s32(0x81000000 | avail)    # too little memory: $81 + the largest size
         self.w32(self.psp + 0x08, ptr + size)
         return 0
 
@@ -810,6 +915,42 @@ class X68k:
         self.console.append(text)
         return 0
 
+    def _dos_36(self, sp, rec):            # _DSKFRE(drive.w, buf.l): 4 words, free bytes in d0
+        drive, buf = self.r16(sp), self.r32(sp + 2)
+        rec.update(drive=drive, buf=self.rel(buf))
+        if drive not in (0, 1):               # 0 = the current drive, 1 = A:
+            self.fail("_DSKFRE drive %d" % drive)
+            return 0
+        d = DSKFRE
+        self.mu.mem_write(buf, struct.pack(">4H", d["free"], d["total"], d["spc"], d["bps"]))
+        return d["free"] * d["spc"] * d["bps"]
+
+    def _dos_37(self, sp, rec):            # _NAMECK(name.l, buf.l): the name split into drive and
+        raw = self.cstr(self.r32(sp))         # path (+0, 67 bytes), name (+67, 19), extension (+86,
+        buf = self.r32(sp + 4)                # 5); d0 = 0 (no wildcard)
+        rec.update(name=raw.decode("cp932", "replace"), buf=self.rel(buf))
+        s = raw.replace(b"/", b"\\")
+        drive = b"A:"
+        if len(s) >= 2 and s[1:2] == b":":
+            drive, s = s[:2].upper(), s[2:]
+        if drive != b"A:" or any(c in s for c in b"*?") or b".." in s.split(b"\\"):
+            self.fail("_NAMECK %r (another drive, a wildcard or ..: not modelled)" % raw)
+            return 0
+        if not s.startswith(b"\\"):         # relative: the current directory (AUTOEXEC.BAT: cd CRS68K)
+            s = b"\\" + GAME_DIR.encode() + b"\\" + s
+        path, _, leaf = s.rpartition(b"\\")
+        name, dot, ext = leaf.rpartition(b".") if b"." in leaf[1:] else (leaf, b"", b"")
+        if len(path) + 1 > 65 or len(name) > 18 or len(ext) > 3:
+            self.fail("_NAMECK %r: a part too long" % raw)
+            return 0
+        out = bytearray(92)
+        out[0:2 + len(path) + 1] = drive + path + b"\\"
+        out[67:67 + len(name)] = name
+        out[86:86 + len(dot + ext)] = dot + ext
+        self.mu.mem_write(buf, bytes(out))
+        rec["full"] = (drive + path + b"\\" + name + dot + ext).decode("cp932", "replace")
+        return 0
+
     def _dos_51(self, sp, rec):            # _GETPDB
         return self.psp + 0x10
 
@@ -838,11 +979,27 @@ class X68k:
             self.fail("_CRTMOD mode $%X not modelled" % mode)
             return 0
         # what the IOCS ROM leaves in the CRTC register the game reads back (R20 low byte,
-        # compared at $1962 to pick the order of its own CRTC writes)
+        # compared at $2FA6E to pick the order of its own CRTC writes)
         self._hw(rec, 0xE80029, 1, CRTMOD_R20[mode & 0xFF])
+        self._gvram(GVRAM_MODES.get(mode & 0xFF, 0))
         rec["unmodelled"] = ("the rest of the mode: CRTC R0-R8, R20 high byte, video controller,"
-                             " text screen (the game sets CRTC R0-R8 and R20 itself at $194A)")
+                             " text screen (the game sets CRTC R0-R8 and R20 itself at $2FA7A)")
         return 0                              # d0 is not used by the caller
+
+    def _gvram(self, size):
+        """Graphic VRAM as plain memory, `size` bytes from GVRAM_LO (0: unmapped). Its content is
+        kept across a change of size (the hardware keeps it); gvram_peak: the most mapped."""
+        cur = getattr(self, "gvram_size", 0)
+        if size == cur:
+            return
+        keep = bytes(self.mu.mem_read(GVRAM_LO, min(cur, size))) if cur and size else b""
+        if cur:
+            self.mu.mem_unmap(GVRAM_LO, cur)
+        if size:
+            self.mu.mem_map(GVRAM_LO, size)
+            self.mu.mem_write(GVRAM_LO, keep)
+        self.gvram_size = size
+        self.gvram_peak = max(getattr(self, "gvram_peak", 0), size)
 
     def _hw(self, rec, a, size, value):
         """A register write the IOCS ROM makes for the call `rec`: shadow + io_writes."""
@@ -921,6 +1078,27 @@ class X68k:
         for n in names:
             r = (DREGS + AREGS)[REG_NAMES.index(n)] if n in REG_NAMES else None
             rec[n] = self.reg(r)
+
+    def _iocs_7F(self, rec):               # _ONTIME: d0 = 1/100 s since power-on, d1 = days
+        self.setreg(UC_M68K_REG_D1, ONTIME_DAYS)
+        rec["d1_out"] = ONTIME_DAYS
+        return ONTIME_CS
+
+    def _iocs_3B(self, rec):               # _JOYGET(d1 = port 0/1): d0 = the port's bits, 0 = pressed
+        d1 = self.reg(UC_M68K_REG_D1) & 0xFFFF
+        rec["d1"] = d1
+        if d1 not in (0, 1):
+            self.fail("_JOYGET port %d" % d1)
+            return 0
+        return JOY_IDLE
+
+    def _iocs_04(self, rec):               # _BITSNS(d1 = key group 0-15): d0 = its keys, 1 = pressed
+        d1 = self.reg(UC_M68K_REG_D1) & 0xFFFF
+        rec["d1"] = d1
+        if d1 > 15:
+            self.fail("_BITSNS group %d" % d1)
+            return 0
+        return 0                              # no key held (MAME's run: no input)
 
     def _iocs_7D(self, rec):               # _SKEY_MOD(d1): software keyboard display mode
         self._regs_rec(rec, ["d1"])

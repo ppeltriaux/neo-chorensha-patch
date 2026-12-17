@@ -22,8 +22,8 @@ SOFTWARE.
 
 ---------------------------------------------------------------------------
 Scope: this licence covers the code and documents in this repository only.
-Chorensha and its program, graphics, music and sound are
-(c)1995 FAMIBE NO YOSSHIN; the X68000 system ROMs are Sharp's; the Neo Geo and
-its BIOS are SNK's; MAME is its developers'. None of that is in this
-repository, and this licence grants nothing for it: the build reads it from
-the user's own copy.
+Chorensha's program and graphics are (c)1995-1998 FAMIBE NO YOSSHIN, its music
+and sound (c)1995-1998 LOSER KASHIWAGI; the X68000 system ROMs are Sharp's; the
+Neo Geo and its BIOS are SNK's; MAME is its developers'. None of that is in
+this repository, and this licence grants nothing for it: the build reads it
+from the user's own copy.

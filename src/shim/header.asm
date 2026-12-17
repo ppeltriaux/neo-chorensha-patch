@@ -64,15 +64,26 @@ Security_Code:                      ; $186
 ; Soft DIP block: 16-char name, 2 time settings, 2 count settings, 10 options (high nibble the
 ; default choice, low nibble the number of choices; 0 unused), then for each option used its
 ; 12-char name and a 12-char name per choice. The BIOS keeps the values at BIOS_GAME_DIP (MVS:
-; the operator's, in backup RAM; set in the BIOS's soft-DIP menu).
+; the operator's, in backup RAM; set in the BIOS's soft-DIP menu). The name: the v1.10 port's
+; placeholder (its spec); AUTO FIRE's option only with its hook group on (game.inc GRP_autofire: in
+; the cart as it ships since v1.10 Plan 5 Task 3): option 1, OFF / ON, default OFF -- the preserved
+; block's KEEP_AUTOFIRE at power-on on an MVS (resume.asm Keep_Save: read only where BIOS_MVS_FLAG
+; is set, v1.10 Plan 5 Task 4; the AES and the home BIOSes start OFF), CONFIGURE's and the coin-op
+; title's toggle after it (config.asm, title.asm).
+    ifd     GRP_autofire
 SOFT_DIP_AUTOFIRE EQU BIOS_GAME_DIP+6 ; option 1: auto-fire's power-on default (0 OFF, 1 ON)
+    endif
 Soft_DIPs:
-    dc.b    "NEO-CHORENSHA   "
+    dc.b    "NEO-CHORENSHA 2 "
     dc.w    $FFFF, $FFFF            ; no time settings
     dc.b    $FF, $FF                ; no count settings
+    ifd     GRP_autofire
     dc.b    $02                     ; option 1: AUTO FIRE, 2 choices, default 0 (OFF)
     dcb.b   9, $00                  ; options 2-10 unused
     dc.b    "AUTO FIRE   "
     dc.b    "OFF         "
     dc.b    "ON          "
+    else
+    dcb.b   10, $00                 ; no option
+    endif
     even

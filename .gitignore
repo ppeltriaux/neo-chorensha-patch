@@ -3,6 +3,8 @@ build/
 __pycache__/
 neo-chorensha/
 *.zip
+*.xdf
 *.dim
 *.dat
 *.neo
+*.mismatch

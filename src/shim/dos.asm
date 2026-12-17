@@ -20,10 +20,11 @@
 ; Files: _OPEN looks the name up in the ROM file table (link.py: the files the game opens
 ; after the resume point) as Human68k resolves it from A:\GAME (drive, "\GAME\" prefix,
 ; case and / vs \ ignored). A name not in the table is a call fault ($FF3D, arg = name).
-; _READ into the game's RAM ($100000-$10AFFF) or its stack ($10E000-$10EFFF) copies; into P-ROM
-; (a ROM object placed by layout.py; link.py's FILE_RELOADS fills those the game reloads) it is
-; a no-op when those bytes already hold the file's, and a call fault ($FF3F, arg = destination)
-; when not. Anywhere else (the shim's reserve, the spare RAM, the BIOS area, I/O) is a call fault.
+; _READ into the game's RAM window (GAME_RAM_LO .. GAME_RAM_HI) or its stack (STACK_LO ..
+; STACK_TOP) copies; into P-ROM (a ROM object placed by layout.py; link.py's FILE_RELOADS fills
+; those the game reloads) it is a no-op when those bytes already hold the file's, and a call
+; fault ($FF3F, arg = destination) when not. Anywhere else (the shim's extension and reserve, the
+; BIOS area, I/O) is a call fault.
 ; ==============================================================================
 
 Shim_FLine:
@@ -323,8 +324,8 @@ Dos_READ:
     blo.s   .rom
     cmpi.l  #GAME_RAM_HI, d0
     bls.s   .ram                    ; the game's RAM objects
-    cmpi.l  #STACK_TOP-$1000, d1
-    blo     Dos_Fault               ; the shim's reserve
+    cmpi.l  #STACK_LO, d1
+    blo     Dos_Fault               ; the shim (its extension and its reserve)
     cmpi.l  #STACK_TOP, d0
     bhi     Dos_Fault               ; the spare RAM, the BIOS area, beyond
 .ram:

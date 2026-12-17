@@ -1,34 +1,38 @@
-"""Merge RAM-census scenarios (tests/x68k/ramcensus.lua output) and judge the 64 KB gate.
+"""Merge v1.10's per-byte RAM census scenarios (tests/x68k/ramcensus.lua output) into
+data/census.json and docs/notes/ram-census.md (Plan 1 Task 7).
 
-  .venv/bin/python -I tools/census_report.py --game-dir build/orig/disk/GAME --orig-dir build/orig \\
-      --out data/census.json --md docs/notes/ram-census.md build/census/scen_*.json
+  .venv/bin/python -I tools/census_report.py --game-dir build/orig/disk/CRS68K --orig-dir build/orig \\
+      --preinit build/preinit --out data/census.json --md docs/notes/ram-census.md \\
+      build/census/scen_*.json
 
-Each scenario JSON has regions (game-relative start, size, kind) with four bitmaps, base64,
-bit j of byte k = byte start+8k+j: written / read during init, written / read after init
-(init ends at the first title frame), plus per-writer-class bitmaps of the live bytes. The
-merge ORs them. Per region: live = written after init; ROM candidate = read after init and
-never written after it (tables loaded or set up at init); init only = touched only during init;
-untouched = the rest.
+Each scenario JSON has regions (base-0 start, size, kind) with four bitmaps, base64, bit j of byte k
+= byte start+8k+j: written / read before and after the resume (main's first call of the title menu,
+tools/v110.py RESUME, where build/preinit/'s snapshot stops; the census switches at that menu's first
+read), plus per-writer-class bitmaps of the live bytes. The merge ORs them. Per region: live = written
+after the resume; ROM candidate = read after it and never written after it; init only = touched only
+before it; untouched = the rest.
 
-Footprint: the memory is split into objects at every relocation target (the addresses the code
-and data refer to; sz2.bin + sz2.json from --orig-dir), heap blocks into their 12-byte malloc
-header and their data. An object counts whole when any byte of it is written after init. Each
-live object has an owner: "xsp" (XSP's text variables and bss, the PCG_ALT work table: replaced
-by the shim, inside the port reserve), "rom" (all its live bytes are reloaded file data), "drop"
-(the XC stdio buffer and malloc headers: file I/O and malloc go) or "counted" (the game's state).
-Two totals: "XSP bss kept" (every live object) and "XSP bss replaced by the shim" (the counted
-objects only: the spec's model). The stack is left out of both (its need is the measured depth,
-judged against the stack's own reserve). Verdict: INCOMPLETE if any of REQUIRED_EVENTS was not
-seen in any scenario; else STOP when the spec-model total exceeds BUDGET or the stack depth
-exceeds STACK_RESERVE; else WARN when the stack depth is within STACK_WARN_MARGIN of the
-reserve; else GO.
+PASS needs every one of REQUIRED_EVENTS seen in some scenario (the code paths a port would otherwise
+place in ROM untested: both loops, the ending, deaths, CONTINUE, the name entry, CONFIGURE, GAME LEVEL
+impossible); else INCOMPLETE and the command exits 1. The 64 KB budget is Task 9's (tools/gate_v110.py).
 
-The census is written frozen (freeze: every bitmap as runs of set bits, no base64; data/census.json,
-tracked, read by tools/layout.py through load); heap block dumps are named relative to the
-scenarios' folder (build/census), wherever --out is.
+Heap blocks (the XC malloc arena: every file the start-up loads and the unpacked assets.tgz) are named
+from the snapshot (--preinit: build/preinit/snapshot.json's heap list and XSP calls) and classed by
+the census: "rom" (read after the resume, never written: ROM on the Neo Geo), "ram" (written after the
+resume), "stdio" (free at the resume, then malloc'd by stdio for the floppy writes: the score table's
+and DEMO.REP's saves), "free" (free at the resume, never used after), "untouched" (neither read nor
+written), "later" (made after the resume inside a block that was free then: listed, not a region).
+The regions are the chain as it was at the resume, with any gap between its blocks.
 
-With --orig-dir and the end-of-run memory dumps, text and data objects that the program wrote
-(after init, or during init: the dump differs from sz2.bin once relocation is undone) are listed.
+Footprint: memory split into objects at every relocation target (sz2.bin + sz2.json from --orig-dir),
+heap blocks into their 12-byte header and their data; an object counts whole when any byte of it is
+live. Owners: "xsp" (XSP's text variables and bss, the PCG_ALT work table, the PCG_DAT patterns that
+CONFIGURE's XSP rotation option turns in place: the shim's and the C-ROM's), "drop" (the recorder's buffer,
+malloc headers, stdio buffers) or "counted" (the game's state). v1.10 reads no file after the
+resume, so live bytes equal to a file's are listed (file_data) but stay counted. Task 8 decides the layout; these are the census's first reading.
+
+The census is written frozen (freeze: every bitmap as runs of set bits, no original bytes; read back
+by load). With the end-of-run memory dumps, text and data objects that the program wrote are listed.
 """
 import argparse
 import base64
@@ -39,78 +43,114 @@ import os
 import re
 import sys
 
-# 64 KB work RAM ($100000-$10FFFF) - BIOS work area ($10F300-$10FFFF, 3,328 B) - port reserve
-# 12 KB (sprite list shadow, sound queue, view state, shim scratch) - stack 2 KB.
-BUDGET = 65536 - 3328 - 12 * 1024 - 2048
-STACK_RESERVE = 2048
-STACK_WARN_MARGIN = 256      # WARN once the measured depth is within this of the reserve
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import v110  # noqa: E402
+
+REQUIRED_EVENTS = (["stage_cleared_%d" % n for n in range(1, 8)]
+                   + ["loop2_stage_cleared_%d" % n for n in range(1, 8)]
+                   + ["ending", "player_died", "bomb_used", "game_over", "continue_taken",
+                      "name_entered", "config_visited", "level_impossible_played"])
+STACK_RESERVE = 2048         # the port's stack (the plan's Global Constraints), for reference
 STACK_PAIRS = {"min_written_after_init": "min_written_any_pc",
                "min_written_by_program": "min_written_by_program_pc"}
-REQUIRED_EVENTS = ["boss_killed", "bomb_used", "player_died", "continue_taken", "bonus_stage",
-                   "game_over"]
-FRAME_EVENTS = {"past_bonus", "finished", "loop2_stage1_boss", "loop2_stage2"}  # frames: earliest
-MAX_EVENTS = {"loop2_stage1_frames"}                     # durations: the longest
 BITMAPS = ["written_during_init", "read_during_init", "written_after_init", "read_after_init"]
-WRITER_CLASSES = ["xsp", "game", "lib", "other"]
+WRITER_CLASSES = ["xsp", "game", "miniz", "lib", "other"]
 HEAP_HEADER = 12             # XC malloc block header: prev, end, next
-# XSP's own memory (game-relative): its text with its work variables, and its bss (see NOTES).
-# XSP_TEXT_END: the end of XSP's code and text variables ($0-$1575, inventory: link order), the
-# one source for tools/preinit.py's XSP_TEXT and tools/layout.py's XSP_TEXT_END.
-XSP_TEXT_END = 0x1576
-XSP_RANGES = [(0x0, XSP_TEXT_END), (0x17D98, 0x1DB0E)]
-XSP_HEAP_LABEL = "PCG_ALT"   # heap block content labels (size_label) of XSP's work table
+XSP_RANGES = [v110.XSP_TEXT, v110.XSP_BSS]
+DROP_RANGES = [v110.REPLAY]
+CODE_CLASSES = [(v110.XSP_TEXT[0], v110.XSP_TEXT[1], "xsp"), (v110.MINIZ[0], v110.MINIZ[1], "miniz"),
+                (v110.XC_LIB[0], v110.XC_LIB[1], "lib")]
+OWNERS = ["counted", "xsp", "drop"]
+HEAP_CLASSES = ["rom", "ram", "stdio", "free", "untouched", "later"]
+HEAP_KINDS = ("heap", "heap_free", "heap_gap")
+XSP_HEAP_LABELS = ("PCG_ALT", "PCG_DAT")   # XSP's work table and its pattern source (C-ROM on
+                                          # the Neo Geo: XSP's rotation option turns the latter in place)
 STDIO_HEAP_LABEL = "stdio buffer"
-CODE_CLASSES = [(0x0, XSP_TEXT_END, "xsp"), (XSP_TEXT_END, 0x144D8, "game"), (0x144D8, 0x1750A, "lib")]
-OWNERS = ["counted", "xsp", "rom", "drop"]
-# Variables written only on paths the autoplay does not take (docs/notes/game-globals.md).
-PATH_VARS = [(0x221F8, "muteki"), (0x221FA, "stage"), (0x221F6, "acchoh"), (0x221F0, "debug")]
 
-# Known arrays (game-relative), to label the biggest live runs. Sources: docs/notes/game-globals.md,
-# docs/notes/inventory.md, the XC startup ($14B04) and this census.
+# Known objects (base-0), to label live runs. Sources: docs/notes/v110-recon.md, v110-inventory.md
+# and the disassembly (tools/v110.py).
 KNOWN = [
-    (0x278A6, 0x4000, "char_table: object array, 128 x $80 (game)"),
-    (0x27896, 0x10, "char_table free bitmap (game)"),
-    (0x2B8B6, 0x370, "XC stdio FILE table (cleared by the startup)"),
-    (0x14B6, XSP_TEXT_END - 0x14B6, "XSP work variables inside its text"),
-    (0x2650, 0x27E0 - 0x2650, "game tables inside text: cleared by $2636; $25E0 tests 32 x 8-byte "
-                              "player-shot boxes from $27D8 down"),
-    (0x1FF52, 0x100, "sam.bg0 buffer: fread by $6512 at every play-loop entry"),
-    (0x20052, 0x100, "sam.bg1 buffer: fread by $6512 at every play-loop entry"),
-    (0x20152, 0x2000, "sam.par buffer: fread by $6512 at every play-loop entry"),
-    (0x17D98, 0x1DB0E - 0x17D98, "XSP bss (modified XSP 1.99; layout differs from the 1.99 source)"),
-    (0x1606, 8, "MCDRV wrapper variables (game text)"),
-    (0x193A, 0xC, "text renderer state (game text, stored by $160E)"),
-    (0x179B8, 4, "MCDRV detect result (data)"),
-    (0x26992, 0xE80, "game array, 29 x $80 (writes at the same offsets in each entry)"),
+    (v110.POOL[0], v110.POOL[1] - v110.POOL[0], "object pool, 383 x $80 (the pool patch builds 256)"),
+    (v110.FREE_STACK[0], v110.FREE_STACK[1] - v110.FREE_STACK[0], "free-slot pointer stack"),
+    (v110.REPLAY[0], v110.REPLAY[1] - v110.REPLAY[0], "replay recorder: stick RLE up from $61FFC, "
+                                                       "buttons down from $81FFB, its stick state $81FFC"),
+    (v110.RECORDER_VARS[0], v110.RECORDER_VARS[1] - v110.RECORDER_VARS[0],
+     "replay recorder: first-frame flag $82000, button frames $82002"),
+    (v110.RECORDER_PTRS[0], v110.RECORDER_PTRS[1] - v110.RECORDER_PTRS[0], "replay recorder's pointers"),
+    (v110.SCORE_TABLE[0], v110.SCORE_TABLE[1] - v110.SCORE_TABLE[0], "the ranking's table, 10 x $18"),
+    (0x4A0CE, 0x2A, "game blocks: $4A0CE, the CONTINUE block $4A0DC, the current game $4A0EA"),
+    (0x4A0F8, 0x22, "CONFIGURE and kakushi settings"),
+    (v110.XSP_BSS[0], v110.XSP_BSS[1] - v110.XSP_BSS[0], "XSP bss"),
+    (0x2EFD6, v110.XSP_TEXT[1] - 0x2EFD6, "XSP work variables inside its text"),
+    (0x345E0, 0x802, "2,050-byte text span after the random routine"),
+    (v110.MISC_BSS[0], v110.MISC_BSS[1] - v110.MISC_BSS[0], "the assembly modules' and XC's variables"),
+    (v110.XC_BSS[0], v110.XC_BSS[1] - v110.XC_BSS[0], "XC library bss (stdio, the startup's variables)"),
+    (v110.POOL_PATCH["cap_cmp"], 2, "the pool patch's cap (the census's write, not the game's)"),
+    (v110.POOL_PATCH["cap_move"], 2, "the pool patch's cap (the census's write, not the game's)"),
+    (v110.POOL_PATCH["debris"], 6, "the pool patch's jmp to its stub (the census's write)"),
+    (v110.POOL_PATCH["stub"], 32, "the pool patch's stub (the census's write, in a slot the cap leaves out)"),
 ]
 
-# Facts from the binary behind the region layout (relocations and disassembly; see the notes).
+# How the scenarios reach each event (tests/x68k/autoplay.lua; addresses in tools/v110.py AUTOPLAY,
+# CONFIG_ITEMS, KAKUSHI_ITEMS). Rendered as is.
+HOW = [
+    "**By play, no pokes.** Every event comes from the game's own code driven through the pad; "
+    "the harness writes nothing of the game's state (the pool patch aside).",
+    "**Kakushi on a pad.** With CONFIGURE's SELECT option on (the default), SELECT is Up+Down "
+    "on a pad ($461E), and the stick routine ($39E16) reads Up+Down+Right as direction 6. Holding "
+    "the three on the title menu moves the cursor from CONTINUE to CONFIGURE (SELECT acts as Down) "
+    "and A then opens kakushi instead of CONFIGURE ($3050). MUTEKI there is the muteki and "
+    "impossible scenarios' invincibility: the game's own write ($2C10).",
+    "**Menu inputs** are paced by the menus' own input polls: the title, CONFIGURE, kakushi and "
+    "CREDITS read the SELECT option ($4A10E) in both input helpers ($45E8, $461E) on every pass; a press "
+    "holds for 4 polls and releases for 4 (CONFIGURE reprints every line each pass, the floppy "
+    "writes stop it for seconds; fixed timings lost presses).",
+    "**CONFIGURE** (menus): every item changed and set back, each written by CONFIGURE's code "
+    "($238C-$2949): GAME LEVEL, SCREEN (3 modes), XSP MODE (3), the XSP and the stick rotation options, the "
+    "shot/bomb swap, the SELECT option, MUTE SE, MUTE BGM, SE TEST (1 played, 0 played), MUSIC TEST (tune "
+    "3 played, faded with B), the score reset (resets and saves the table, clears the CONTINUE "
+    "block's first long), exit; config_visited when all 12 were written. XSP's rotation option turns every "
+    "pattern of the PCG_DAT heap block in place ($50D0 calls $2FD6A for each of the $84240 patterns) "
+    "and back: that is why the 232 KB block is written after the resume (its writers below).",
+    "**Kakushi** (menus): VWAIT, MUTEKI, STAGE, the loop, TD_SPEED, JK_SPEED, BOSS_ONLY and "
+    "DEBUG_MODE changed and set back, SAVE DEMO.REP (a floppy write), exit; kakushi_visited when all "
+    "7 variables were written by its code ($29B8-$2DAB).",
+    "**The attract demo** (menus): the title left idle for 384 frames shows the score table, then "
+    "main plays DEMO.REP back ($4028 sets the demo flag $4A0A4): the input recorder's playback path. "
+    "Nothing counts during the demo but demo_played.",
+    "**Stages and the ending** (muteki): the stage word $4A0EE (low nibble the stage, bit 4 the "
+    "second loop, bit 5 GAME LEVEL impossible) moves on at each stage's end; stage_cleared_n when it "
+    "leaves n for n+1 (7 for $11 after loop 1); loop2_stage_cleared_7 when the stage's phase $59328 "
+    "is set to $300 at $DE28, the ending's start (loop 2's stage 7 only); ending at the next title, "
+    "once the ending and its name entry have run.",
+    "**Deaths, game overs, CONTINUE** (deaths, menus): player_died when the death timer $59398 "
+    "leaves 0; game_over when $4A0C4 is set ($6152); continue_taken when main copies the level for "
+    "a CONTINUE ($3FBA; START copies it at $3F60); bomb_used when a bomb starts ($6960).",
+    "**Name entry**: the ranking's screen after a game over or the ending draws its letters "
+    "($3C3B0, at $156C); A every 24 frames enters 12 letters (each a write to the table at $199A); "
+    "name_entered at the next title when letters were stored.",
+    "**GAME LEVEL impossible** (impossible): CONFIGURE's first item set, then START: main puts the "
+    "level in the stage word's bit 5 ($3FEC); level_impossible_played when stage 1 is cleared with it.",
+]
+
 NOTES = [
-    "Layout: text $0-$17509 (XSP $0-$1575, game $1576-$144D7, XC library $144D8-$17509), data "
-    "$1750A-$17D8F, bss $17D90-$2C097. Every relocated XSP-text reference into bss lands in "
-    "$17D98-$1D80E (13 targets) and every game/library reference in $1DB0E-$2C098, so XSP's bss is "
-    "$17D98-$1DB0D (23,926 B; the last XSP target $1D80E opens a buffer that ends where the game's "
-    "first variable starts). XSP 1.99's own bss is $63F8 (25,592 B): this build's layout differs. "
-    "$17D90-$17D97 is referenced by nothing. Game bss $1DB0E-$2B8AD, XC library bss $2B8AE-$2C097.",
-    "The C stack is not in bss: the XC startup ($14B04) runs on sp = bss end only until it moves "
-    "sp ($14C12) to its own area above the program (bss end + $400 + stack size, the size from "
-    "$14F06 = $10000), then puts the malloc arena after it (head at [$2BC4C]).",
-    "Heap: the game grows its Human68k block to all of RAM (`_SETBLOCK` at $14F80) and every "
-    "file buffer is an XC malloc block (12-byte headers: prev, end with $FE in the high byte when "
-    "free, next); there is no DOS `_MALLOC` in the image, so the Human68k memory chain holds one "
-    "block for the whole program.",
-    "File loads after init: the play-loop entry calls $6512 at every game start and continue: it "
-    "reads XSP_DAT\\BG_PCG.SP into PCG RAM through a 1 KB stack buffer and sam.bg0, sam.bg1, "
-    "sam.par into $1FF52 (256), $20052 (256), $20152 ($2000) with fread; $3510/$34EA only store "
-    "pointers to them. The 1,036-byte heap block written by DOS (writer class other) is the "
-    "stdio buffer of those freads. None of this exists on the Neo Geo (data read from ROM).",
+    "Layout (tools/v110.py CENSUS_REGIONS): text $0-$3C103 (XSP $2C802-$2F05F, miniz $34E60-$38CA9, "
+    "the XC library $38CAA-$3C103), data $3C104-$49FB3, bss $49FB4-$92C09. Every relocation into "
+    "$5939E-$61E7F comes from XSP's text; into $921C4-$92C09 from the XC library; $61E80-$61FFB "
+    "holds the assembly modules' and the XC library's variables; the recorder's buffer is $61FFC-$81FFF.",
+    "The C stack is not in bss: the XC startup ($398FC) runs on sp = bss end until it moves sp to its "
+    "own area above the program (bss end + $400 + 64 KB), then puts the malloc arena after it. The "
+    "start-up grows its Human68k block to all of RAM and mallocs every file and the unpacked "
+    "assets.tgz there (12-byte headers: prev, end with $FE in the top byte when free, next).",
     "The stack depth includes IOCS/DOS frames (the game runs in supervisor mode, so trap #15, "
-    "F-line DOS calls and interrupts push on the C stack). The program-only depth counts pushes "
-    "by code in the image (XSP, game, XC library, and CPU exception frames taken while it runs); "
-    "it still sits on top of whatever IOCS frames were below it.",
-    "One sample per scenario: runs with the same seed are not frame-identical (the game "
-    "itself varies between runs), so each scenario is one play-through, not a fixed trace; a path "
-    "the autoplay did not take leaves its bytes untouched or read-only here.",
+    "F-line calls and interrupts push on the C stack); the program-only depth counts pushes by code "
+    "in the image.",
+    "The pool patch (256 slots, debris refused below 80 free) is in RAM from the first title frame, "
+    "as everywhere v1.10 runs for the port; its own writes are not counted (they are the port's "
+    "patch: the build loop's immediates, the debris spawner's jmp, the stub in a slot the cap "
+    "leaves out).",
+    "One sample per scenario: a path the scenarios did not take leaves its bytes untouched or "
+    "read-only here.",
 ]
 
 
@@ -146,9 +186,8 @@ def _region_bitmaps(r):
 
 
 def freeze(census):
-    """The census as data/census.json holds it: every region bitmap (the four BITMAPS, file_data,
-    writers.<class>) as runs [[start, length], ...] of set bits, offsets within the region: the
-    base64 bitmaps' bytes hold runs of the original program's, the runs are numbers."""
+    """The census as data/census.json holds it: every region bitmap as runs [[start, length], ...]
+    of set bits, offsets within the region (numbers, no bytes of the original)."""
     out = json.loads(json.dumps(census))
     for r in out.get("regions", []):
         for d, k in _region_bitmaps(r):
@@ -174,7 +213,6 @@ def load(path):
 
 
 def write(path, census):
-    """The census frozen to `path` (data/census.json: make census)."""
     with open(path, "w") as f:
         json.dump(freeze(census), f, indent=1)
 
@@ -187,29 +225,26 @@ def live_runs(bits, size, gap=16):
     """Runs of set bits, merging runs separated by fewer than `gap` clear bytes:
     [(offset, span, set_bytes)] in offset order."""
     runs = []
-    i = 0
     cur = None
-    while bits >> i:
-        if bits >> i & 1:
-            # find the end of this run of ones
-            j = i
-            while bits >> j & 1:
-                j += 1
-            if cur and i - cur[1] < gap:
-                cur[1] = j
-                cur[2] += j - i
-            else:
-                if cur:
-                    runs.append((cur[0], cur[1] - cur[0], cur[2]))
-                cur = [i, j, j - i]
-            i = j
+    for i, n in bit_runs(bits):
+        if cur and i - cur[1] < gap:
+            cur[1] = i + n
+            cur[2] += n
         else:
-            # skip clear bits fast
-            rest = bits >> i
-            i += (rest & -rest).bit_length() - 1
+            if cur:
+                runs.append((cur[0], cur[1] - cur[0], cur[2]))
+            cur = [i, i + n, n]
     if cur:
         runs.append((cur[0], cur[1] - cur[0], cur[2]))
     return runs
+
+
+def code_class(addr):
+    """The writer class of code at `addr` (base-0): xsp, miniz, lib, game; None outside the text."""
+    for a, b, name in CODE_CLASSES:
+        if a <= addr < b:
+            return name
+    return "game" if 0 <= addr < v110.TEXT_END else None
 
 
 def _region_bits(r):
@@ -220,7 +255,7 @@ def _region_bits(r):
 
 
 def merge(scens):
-    """OR the scenarios' bitmaps region by region; sum their event counts."""
+    """OR the scenarios' bitmaps region by region; sum their event counts and writer pcs."""
     if not scens:
         raise ValueError("no scenarios")
     regions = {}
@@ -232,8 +267,8 @@ def merge(scens):
                 m = regions[key]
                 if {m["kind"], r["kind"]} == {"heap", "heap_free"}:
                     m["kind"] = "heap"        # a block used in one scenario, free in another
-                if (m["start"], m["size"], m["kind"]) != (r["start"], r["size"], r["kind"]) and \
-                        not (m["kind"] == "heap" and r["kind"] == "heap_free"):
+                if (m["start"], m["size"]) != (r["start"], r["size"]) or \
+                        (m["kind"] != r["kind"] and not {m["kind"], r["kind"]} <= {"heap", "heap_free"}):
                     raise ValueError("region %s differs between scenarios: %s/%s vs %s/%s" % (
                         key, hex(m["start"]), m["size"], hex(r["start"]), r["size"]))
                 b = _region_bits(r)
@@ -241,9 +276,6 @@ def merge(scens):
                     m["_bits"][k] |= b[k]
                 for c, v in b["writers"].items():
                     m["_bits"]["writers"][c] = m["_bits"]["writers"].get(c, 0) | v
-                for k in ("content",):
-                    if r.get(k) and not m.get(k):
-                        m[k] = r[k]
             else:
                 m = {k: v for k, v in r.items() if k not in BITMAPS and k != "writers"}
                 m["_bits"] = _region_bits(r)
@@ -261,18 +293,8 @@ def merge(scens):
     events = {}
     for s in scens:
         for k, v in s.get("events_seen", {}).items():
-            if isinstance(v, bool) or v is None:
-                continue
-            if k in FRAME_EVENTS and isinstance(v, (int, float)):
-                events[k] = min(events.get(k, v), v)
-            elif k in MAX_EVENTS and isinstance(v, (int, float)):
-                events[k] = max(events.get(k, v), v)
-            elif isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
                 events[k] = events.get(k, 0) + v
-            elif isinstance(v, dict):
-                d = events.setdefault(k, {})
-                for kk, vv in v.items():
-                    d[kk] = min(d.get(kk, vv), vv)
     blocks = {}
     for s in scens:
         for hb in s.get("heap_blocks", []):
@@ -280,9 +302,15 @@ def merge(scens):
             e = blocks.setdefault(k, dict(hb, scenarios=[]))
             e["scenarios"].append(s.get("scenario", "?"))
             e["used"] = bool(e.get("used")) or bool(hb.get("used"))
-            for f in ("content", "dump"):
-                if hb.get(f) and not e.get(f):
-                    e[f] = hb[f]
+            e["at_resume"] = bool(e.get("at_resume")) or bool(hb.get("at_resume"))
+            if "used_at_resume" in hb:
+                e["used_at_resume"] = bool(e.get("used_at_resume")) or bool(hb["used_at_resume"])
+            for f in ("first_frame",):
+                if f in hb:
+                    e[f] = min(e.get(f, hb[f]), hb[f])
+            for f in ("last_frame",):
+                if f in hb:
+                    e[f] = max(e.get(f, hb[f]), hb[f])
     stack = {}
     paired = set(STACK_PAIRS.values())
     for s in scens:
@@ -297,23 +325,47 @@ def merge(scens):
                         stack[STACK_PAIRS[k]] = st.get(STACK_PAIRS[k])
             else:
                 stack.setdefault(k, v)
+    watched = {}
+    for s in scens:
+        for name, pcs in (s.get("watched_writers") or {}).items():
+            d = watched.setdefault(name, {})
+            for pc, n in pcs.items():
+                d[pc] = d.get(pc, 0) + n
+    heap_w = {}
+    for s in scens:
+        for start, pcs in (s.get("heap_writers") or {}).items():
+            e = heap_w.setdefault(start, {"pcs": {}, "scenarios": []})
+            for pc, n in pcs.items():
+                e["pcs"][pc] = e["pcs"].get(pc, 0) + n
+            if pcs:
+                e["scenarios"].append(s.get("scenario", "?"))
+    pool = {}
+    for s in scens:
+        for k, v in (s.get("pool_patch") or {}).items():
+            pool[k] = pool.get(k, 0) + v
     bases = sorted({s.get("program_base") for s in scens})
-    return {
+    out = {
         "program_base": bases[0] if len(bases) == 1 else bases,
         "scenarios": [s.get("scenario", "?") for s in scens],
         "scenario_info": [{k: s.get(k) for k in ("scenario", "status", "frames", "init_end_frame",
-                                                   "options", "events_seen", "stack", "stray",
-                                                   "config_writes")} for s in scens],
+                                                   "options", "events_seen", "first_frames", "stack",
+                                                   "stray", "config_seen", "kakushi_seen", "pool_patch",
+                                                   "log")} for s in scens],
         "regions": out_regions,
         "heap_blocks": [blocks[k] for k in sorted(blocks)],
         "events_seen": events,
         "stack": stack,
+        "watched_writers": watched,
+        "heap_writers": heap_w,
+        "pool_patch": pool,
     }
+    if any("pokes" in s for s in scens):
+        out["pokes"] = {s.get("scenario", "?"): s.get("pokes", []) for s in scens}
+    return out
 
 
 def _label(start, span):
-    names = [n for a, size, n in KNOWN if a < start + span and start < a + size]
-    return "; ".join(names)
+    return "; ".join(n for a, size, n in KNOWN if a < start + span and start < a + size)
 
 
 def reloc_targets(image, relocs):
@@ -333,50 +385,35 @@ def region_objects(r, targets):
     """Objects of a region: heap blocks = malloc header + data; others split at the targets
     (no targets known: the whole region is one object)."""
     start, size = r["start"], r["size"]
-    if r["kind"] in ("heap", "heap_free") and size > HEAP_HEADER:
+    if r["kind"] in ("heap", "heap_free") and size > HEAP_HEADER and r["name"] != "heap_head":
         return [(start, HEAP_HEADER), (start + HEAP_HEADER, size - HEAP_HEADER)]
     if targets is None:
         return [(start, size)]
     return segment(start, size, targets)
 
 
-def _code_class(start):
-    for a, b, name in CODE_CLASSES:
-        if a <= start < b:
-            return name
-    return None
-
-
 def _owner(r, start, live, fd):
     """Who keeps a live object on the Neo Geo (see OWNERS and the module doc)."""
     content = r.get("content") or ""
-    if r["kind"] in ("heap", "heap_free"):
+    if r["kind"] in ("heap_free", "heap_gap"):
+        return "drop"                          # stdio's buffers, malloc headers: file I/O goes
+    if r["kind"] == "heap":
         if start == r["start"]:
-            return "drop"                      # malloc header
-        if XSP_HEAP_LABEL in content:
+            return "drop"                      # malloc header (and the arena's head)
+        if any(x in content for x in XSP_HEAP_LABELS):
             return "xsp"
         if STDIO_HEAP_LABEL in content:
             return "drop"
     if any(a <= start < b for a, b in XSP_RANGES):
         return "xsp"
-    if fd and not live & ~fd:
-        return "rom"
-    return "counted"
-
-
-def _is_rom_candidate(census, addr):
-    """Byte `addr` read after init and never written after it (any non-stack region)."""
-    for r in census["regions"]:
-        if r["kind"] != "stack" and r["start"] <= addr < r["start"] + r["size"]:
-            o = addr - r["start"]
-            wa = decode_bitmap(r.get("written_after_init", ""), r["size"])
-            ra = decode_bitmap(r.get("read_after_init", ""), r["size"])
-            return bool(ra >> o & 1) and not wa >> o & 1
-    return False
+    if any(a <= start < b for a, b in DROP_RANGES):
+        return "drop"
+    return "counted"                           # (v1.10 reads no file after the resume: file data
+                                               # in live bytes is a table moved, not a reload)
 
 
 def footprint(census):
-    """Live objects (any byte written after init) and the totals per owner."""
+    """Live objects (any byte written after the resume) and the totals per owner."""
     targets = census.get("reloc_targets")
     objects = []
     by_region = []
@@ -398,7 +435,7 @@ def footprint(census):
                     continue
                 owner = _owner(r, start, live, fd & m)
                 ws = {c: popcount(v & m) for c, v in b["writers"].items()}
-                header = r["kind"] in ("heap", "heap_free") and start == r["start"]
+                header = r["kind"] in ("heap", "heap_free") and start == r["start"] and r["name"] != "heap_head"
                 objects.append({"region": r["name"], "start": start, "size": n, "live": popcount(live),
                                 "owner": owner, "writers": {c: k for c, k in ws.items() if k},
                                 "label": "XC malloc header" if header else
@@ -427,8 +464,8 @@ def changed_since_load(mem, image, relocs, base):
 
 
 def text_data_writes(census, changed):
-    """Text and data objects the program writes: written after init ("live") or changed by init
-    and never written after it ("init_changed", from `changed`, a bitmap over the image)."""
+    """Text and data objects the program writes: written after the resume ("live") or changed by the
+    start-up and never written after it ("init_changed", from `changed`, a bitmap over the image)."""
     targets = census.get("reloc_targets")
     rows = []
     for r in census["regions"]:
@@ -442,12 +479,46 @@ def text_data_writes(census, changed):
             if live or init:
                 rows.append({"region": r["name"], "start": start, "size": n, "live": live,
                              "init_changed": init,
-                             "owner": (_code_class(start) if r["kind"] == "text" else None) or r["kind"],
+                             "owner": (code_class(start) if r["kind"] == "text" else None) or r["kind"],
                              "label": _label(start, n)})
     return rows
 
 
-def analyze(census, budget=BUDGET):
+def classify_heap(census):
+    """Each heap block with its class (HEAP_CLASSES) from its region's bitmaps."""
+    rmap = {r["start"]: r for r in census["regions"] if r["kind"] in ("heap", "heap_free")
+            and r["name"] != "heap_head"}
+    out = []
+    for hb in census.get("heap_blocks", []):
+        r = rmap.get(hb["start"]) if hb.get("at_resume", True) else None
+        b = _region_bits(r) if r else {k: 0 for k in BITMAPS}
+        head = (1 << HEAP_HEADER) - 1                # the malloc header: relinked when a neighbour
+        wa, ra = b["written_after_init"] & ~head, b["read_after_init"] & ~head   # is malloc'd or freed
+        hw_bytes = popcount(b["written_after_init"] & head)
+        used0 = hb.get("used_at_resume", hb.get("used"))
+        if not r:
+            cls = "later"
+        elif not used0:
+            cls = "stdio" if wa else "free"
+        elif wa:
+            cls = "ram"
+        elif ra:
+            cls = "rom"
+        else:
+            cls = "untouched"
+        hw = (census.get("heap_writers") or {}).get(str(hb["start"])) if r else None
+        out.append({"start": hb["start"], "size": hb["size"], "class": cls, "live": popcount(wa),
+                    "header_written": bool(hw_bytes), "header_live": hw_bytes,
+                    "writers": sorted(((int(pc, 16), n) for pc, n in (hw or {}).get("pcs", {}).items()),
+                                      key=lambda x: (-x[1], x[0])),
+                    "write_scenarios": (hw or {}).get("scenarios", []),
+                    "read": popcount(ra & ~wa), "used": bool(hb.get("used")),
+                    "at_resume": bool(hb.get("at_resume", True)),
+                    "content": hb.get("content") or ("-" if used0 else "free")})
+    return out
+
+
+def analyze(census):
     regions = []
     live_total = 0
     stack_depth = None
@@ -464,8 +535,7 @@ def analyze(census, budget=BUDGET):
         fd = decode_bitmap(r["file_data"], size) if r.get("file_data") else 0
         row = {"name": r["name"], "kind": r["kind"], "start": r["start"], "size": size,
                "live": live, "file_data_live": popcount(wa & fd), "rom_candidate": rom,
-               "init_only": init_only,
-               "untouched": size - live - rom - init_only,
+               "init_only": init_only, "untouched": size - live - rom - init_only,
                "writers": {c: popcount(v) for c, v in b["writers"].items() if popcount(v)},
                "content": r.get("content")}
         regions.append(row)
@@ -479,55 +549,19 @@ def analyze(census, budget=BUDGET):
             runs.append({"region": r["name"], "start": r["start"] + off, "span": span, "live": n,
                          "writers": {c: k for c, k in ws.items() if k},
                          "label": _label(r["start"] + off, span) or (r.get("content") or "")})
-        if r["kind"] != "text":   # text is ROM anyway
+        if r["kind"] not in ("text",) + HEAP_KINDS:   # text is ROM anyway; heap: see Heap blocks
             for off, span, n in live_runs(ra & ~wa, size):
                 rom_runs.append({"region": r["name"], "start": r["start"] + off, "span": span,
-                                 "bytes": n, "label": _label(r["start"] + off, span) or (r.get("content") or "")})
+                                 "bytes": n, "label": _label(r["start"] + off, span)})
     runs.sort(key=lambda x: (-x["live"], x["start"]))
     rom_runs.sort(key=lambda x: (-x["bytes"], x["start"]))
     ev = census.get("events_seen", {})
     missing = [k for k in REQUIRED_EVENTS if not (isinstance(ev.get(k), (int, float)) and ev.get(k) > 0)]
-    depth = stack_depth or 0
-    fp = footprint(census)
-    if missing:
-        verdict = "INCOMPLETE"
-    elif fp["counted"] > budget or depth > STACK_RESERVE:
-        verdict = "STOP"
-    elif depth > STACK_RESERVE - STACK_WARN_MARGIN:
-        verdict = "WARN"
-    else:
-        verdict = "GO"
-    file_live = sum(r["file_data_live"] for r in regions if r["kind"] != "stack")
-    return {"regions": regions, "live_total": live_total, "budget": budget, "verdict": verdict,
-            "file_data_live_total": file_live, "footprint": fp,
-            "missing_events": missing, "stack_depth": stack_depth, "runs": runs,
-            "rom_runs": rom_runs}
-
-
-def identify(data, files, min_len=32):
-    """Name the files whose contents make up `data` (greedy, biggest file first)."""
-    cover = bytearray(len(data))
-    hits = []
-    for name, content in sorted(files.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        if len(content) < min_len or len(content) > len(data) or not content.strip(b"\0"):
-            continue
-        i = data.find(content)
-        while i >= 0:
-            if not any(cover[i:i + len(content)]):
-                cover[i:i + len(content)] = b"\1" * len(content)
-                hits.append((i, name))
-            i = data.find(content, i + 1)
-    if not hits:
-        return "?"
-    hits.sort()
-    covered = sum(cover)
-    names = [n for _, n in hits]
-    shown = " + ".join(names[:6]) + (" + %d more" % (len(names) - 6) if len(names) > 6 else "")
-    if len(names) == 1 and len(data) - covered <= 1:
-        return shown                       # malloc rounds sizes up to even
-    if covered == len(data):
-        return shown
-    return "%s (%d of %d B)" % (shown, covered, len(data))
+    return {"regions": regions, "live_total": live_total,
+            "verdict": "INCOMPLETE" if missing else "PASS",
+            "file_data_live_total": sum(r["file_data_live"] for r in regions if r["kind"] != "stack"),
+            "footprint": footprint(census), "heap": classify_heap(census),
+            "missing_events": missing, "stack_depth": stack_depth, "runs": runs, "rom_runs": rom_runs}
 
 
 def file_data_mask(mem, live, files, chunk=32, step=4):
@@ -550,7 +584,7 @@ def file_data_mask(mem, live, files, chunk=32, step=4):
             j = content.find(seed)
             if j < 0:
                 continue
-            a, b = i, i + chunk                    # extend [a, b) <-> content[j - (i - a) ...]
+            a, b = i, i + chunk
             while a > 0 and j - (i - a) > 0 and live >> (a - 1) & 1 and not mask >> (a - 1) & 1 \
                     and mem[a - 1] == content[j - (i - a) - 1]:
                 a -= 1
@@ -562,12 +596,11 @@ def file_data_mask(mem, live, files, chunk=32, step=4):
             break
         else:
             i += step
-    # adjacent hits from the same file stay separate entries; callers merge for display
     return mask, hits
 
 
 def mark_file_data(census, scens, files):
-    """region["file_data"] = live bytes that hold a verbatim piece of a GAME file at the end of
+    """region["file_data"] = live bytes that hold a verbatim piece of a game file at the end of
     every scenario in which they are live (memory dumps of the image, [0, bss end))."""
     out = []
     for r in census["regions"]:
@@ -587,6 +620,8 @@ def mark_file_data(census, scens, files):
             if len(mem) < size:
                 continue
             live = decode_bitmap(sr["written_after_init"], size)
+            if not live:
+                continue
             mask, h = file_data_mask(mem, live, files)
             got |= mask
             bad |= live & ~mask
@@ -603,40 +638,53 @@ def mark_file_data(census, scens, files):
     census["file_data"] = out
 
 
-def xsp_mem_sizes(cnf):
-    """PCG_MAX / REF_MAX / FRM_MAX from XSP_MEM.cnf (Shift-JIS comments, `NAME = 0x..` lines)."""
-    out = {}
-    for line in cnf.splitlines():
-        line = line.split(b"*")[0]
-        m = re.match(rb"\s*(PCG_MAX|REF_MAX|FRM_MAX)\s*=\s*(?:0x|0X|\$)?([0-9A-Fa-f]+)", line)
-        if m:
-            out[m.group(1).decode()] = int(m.group(2), 16)
-    return out
-
-
-def size_label(block_size, sizes):
-    """Name a malloc block (size with its 12-byte header) by the size the game asked for."""
-    data = block_size - 12
-    def even(n):
-        return n + (n & 1)
-    labels = []
-    if "PCG_MAX" in sizes and data == even(sizes["PCG_MAX"] * 128):
-        labels.append("PCG_DAT: PCG_MAX x 128 (XSP_MEM.cnf), xsp_pcgdat_set")
-    if "PCG_MAX" in sizes and data == even(sizes["PCG_MAX"] + 1):
-        labels.append("PCG_ALT: PCG_MAX + 1 bytes (XSP_MEM.cnf), xsp_pcgdat_set work table")
-    if "REF_MAX" in sizes and data == even(sizes["REF_MAX"] * 8):
-        labels.append("REF_DAT: REF_MAX x 8 (XSP_MEM.cnf), xsp_objdat_set")
-    if "FRM_MAX" in sizes and data == even(sizes["FRM_MAX"] * 8):
-        labels.append("FRM_DAT: FRM_MAX x 8 (XSP_MEM.cnf), xsp_objdat_set")
-    if data == 0x400:
-        labels.append("1 KB: an XC stdio buffer (the startup and fopen malloc $400)")
-    return "; ".join(labels)
+def label_heap(census, snapshot):
+    """Name the heap blocks from the start-up snapshot (build/preinit/snapshot.json): the files
+    each holds, and XSP's tables (xsp_pcgdat_set's patterns and work table, xsp_objdat_set's
+    composite sprites). A block the snapshot does not have was made after the resume."""
+    snap = {h["start"]: h for h in snapshot.get("heap", [])}
+    roles = {}
+    for c in snapshot.get("xsp_calls", []):
+        a = c.get("args") or {}
+        if c.get("name") == "xsp_pcgdat_set":
+            roles[a.get("pcg")] = "PCG_DAT: the patterns (xsp_pcgdat_set)"
+            roles[a.get("alt")] = "PCG_ALT: XSP's work table (xsp_pcgdat_set)"
+        elif c.get("name") == "xsp_objdat_set":
+            roles[a.get("ref")] = "the composite sprite table (xsp_objdat_set)"
+    names = {}
+    for hb in census.get("heap_blocks", []):
+        h = snap.get(hb["start"])
+        hb["in_snapshot"] = bool(h and h["size"] == hb["size"] and hb.get("at_resume", True))
+        if not hb["in_snapshot"]:
+            label = "made after the resume (%s)" % ("used" if hb.get("used") else "free")
+        else:
+            parts = []
+            role = roles.get(hb["start"] + HEAP_HEADER)
+            if role:
+                parts.append(role)
+            files = [f.split(":", 1)[-1] for f in h.get("files") or ([h["file"]] if h.get("file") else [])]
+            if files:
+                shown = ", ".join(files[:4]) + (" + %d more" % (len(files) - 4) if len(files) > 4 else "")
+                parts.append(("assets.tgz: " if any(f.startswith("assets.tgz:") for f in h.get("files") or [])
+                              else "") + shown)
+            if not h.get("used"):
+                parts.append("free at the resume")
+            elif not parts:
+                parts.append("built by the start-up (no file in it verbatim)")
+            label = "; ".join(parts)
+        hb["content"] = label
+        names[hb["start"]] = label
+    for r in census["regions"]:
+        if r["kind"] in ("heap", "heap_free") and r["start"] in names and r["name"] != "heap_head":
+            r["content"] = names[r["start"]]
 
 
 def load_game_files(game_dir):
+    """The game's data files (but the programs, *.X: their data section's tables, copied into
+    bss at run time, are not reloaded files)."""
     files = {}
     for path in glob.glob(os.path.join(game_dir, "**", "*"), recursive=True):
-        if os.path.isfile(path):
+        if os.path.isfile(path) and not path.upper().endswith(".X"):
             with open(path, "rb") as f:
                 files[os.path.relpath(path, game_dir)] = f.read()
     return files
@@ -646,13 +694,11 @@ def _h(v):
     return "$%X" % v
 
 
-def _pc(v, base):
-    """Game-relative pc; outside the image as an absolute address."""
+def _pc(v):
+    """Game-relative pc; outside the image (IOCS/DOS) as such."""
     if v is None:
         return "?"
-    if 0 <= v < 0x2C098 or not isinstance(base, int):
-        return _h(v)
-    return "abs $%06X" % ((v + base) & 0xFFFFFF)
+    return _h(v) if 0 <= v < v110.BSS_END else "outside ($%X from the base)" % v
 
 
 def _writers(ws):
@@ -662,146 +708,218 @@ def _writers(ws):
 def render_md(a, census):
     ev = census.get("events_seen", {})
     L = []
-    L.append("# RAM census of the original (SZ2 v0.10) and the 64 KB gate")
+    L.append("# The per-byte RAM census of v1.10")
     L.append("")
     L.append("Generated by `make census` (`tests/x68k/ramcensus.lua` in MAME x68000 while "
-             "`tests/x68k/autoplay.lua` plays, merged by `tools/census_report.py`). Offsets are "
-             "game-relative (base-0 image offsets; the program loaded at $050F40). Sizes in bytes.")
+             "`tests/x68k/autoplay.lua` plays each scenario, merged by `tools/census_report.py`; "
+             "Plan 1 Task 7). Offsets are base-0 image offsets (the program loaded at $065AE0). Sizes "
+             "in bytes. **Live** = written after the resume (main's first call of the title menu, "
+             "where `build/preinit/`'s snapshot stops): such a byte needs RAM on the Neo Geo. "
+             "**ROM candidate** = read after the resume, never written after it. **Init only** = "
+             "touched only before it. **Untouched** = never accessed while the census ran. Writers = "
+             "the class of the code that first wrote each live word after the resume (XSP "
+             "$2C802-$2F05F, miniz $34E60-$38CA9, XC library $38CAA-$3C103, game = the rest of the "
+             "text, other = outside the program: IOCS/DOS/interrupt code).")
     L.append("")
-    fp = a["footprint"]
-    budget = a["budget"]
     L.append("## Verdict")
     L.append("")
-    L.append("**%s**: %d bytes of live objects in the spec's model (XSP's bss replaced by the shim, "
-             "reloaded file data in ROM, stdio dropped; see Footprint) against a budget of %d, margin "
-             "%+d (stack excluded; measured stack depth %s of a %d-byte reserve)." % (
-                 a["verdict"], fp["counted"], budget, budget - fp["counted"],
-                 a["stack_depth"] if a["stack_depth"] is not None else "?", STACK_RESERVE))
-    L.append("")
-    L.append("Keeping XSP's bss, the file buffers and stdio in RAM would need %d bytes (margin %+d%s)." % (
-        fp["kept"], budget - fp["kept"], ": over the budget" if fp["kept"] > budget else ""))
-    if not fp["targets"]:
-        L.append("")
-        L.append("No relocation targets were given (--orig-dir): each region counts as one object.")
     if a["missing_events"]:
+        L.append("**INCOMPLETE**: never seen: %s." % ", ".join(a["missing_events"]))
+    else:
+        L.append("**PASS**: every required event was seen (%s)." % ", ".join(REQUIRED_EVENTS))
+    L.append("")
+    L.append("%d bytes are written after the resume (the stack excluded); the C stack's deepest "
+             "write after it is %s bytes (the port's stack: %d). The RAM budget is Task 9's." % (
+                 a["live_total"], a["stack_depth"] if a["stack_depth"] is not None else "?", STACK_RESERVE))
+    pokes = census.get("pokes")
+    if pokes is not None:
+        n = sum(len(v) for v in pokes.values())
         L.append("")
-        L.append("Events never seen: %s." % ", ".join(a["missing_events"]))
-    depth = a["stack_depth"] or 0
-    if depth > STACK_RESERVE - STACK_WARN_MARGIN:
+        if n == 0:
+            L.append("Pokes: none. Every event was reached by play: the menus are the game's own "
+                     "(kakushi opened on the pad), nothing of the game's state was written by the "
+                     "harness.")
+        else:
+            L.append("Pokes (state the harness wrote; their bytes count as written): " + "; ".join(
+                "%s: %s" % (s, ", ".join("%s=%X at frame %d" % (_h(p["addr"]), p["value"], p["frame"])
+                                         for p in v)) for s, v in sorted(pokes.items()) if v) + ".")
+    L.append("")
+
+    info = census.get("scenario_info", [])
+    if info:
+        L.append("## Scenarios")
         L.append("")
-        L.append("> **%s** stack depth %d is %s the %d-byte stack reserve (warning above %d): size "
-                 "the port's stack with headroom and measure it on the port." % (
-                     "STOP:" if depth > STACK_RESERVE else "WARN:", depth,
-                     "over" if depth > STACK_RESERVE else "within %d bytes of" % (STACK_RESERVE - depth),
-                     STACK_RESERVE, STACK_RESERVE - STACK_WARN_MARGIN))
-    L.append("")
-    L.append("Budget: 65,536 (work RAM $100000-$10FFFF) - 3,328 (BIOS work area $10F300-$10FFFF) - "
-             "12,288 (port reserve: sprite list shadow, sound queue, view state, shim scratch; it "
-             "also holds what replaces XSP's buffers) - 2,048 (stack) = %d; the spec-model "
-             "footprint leaves %+d." % (BUDGET, budget - fp["counted"]))
-    L.append("")
-    L.append("Definitions: **live** = written after init (init ends at the first title frame); "
-             "**ROM candidate** = read after init but never written after it; **init only** = "
-             "touched only during init; **untouched** = never accessed while the census ran "
-             "(the image's own load is not seen). Writers = class of the code that first wrote "
-             "each live word (XSP text $0-$1575, game $1576-$144D7, XC library $144D8-$17509, "
-             "other = outside the program: IOCS/DOS/interrupt code or DMA).")
-    L.append("")
-    L.append("## Footprint")
-    L.append("")
-    L.append("Objects: the program's memory split at every relocation target (the addresses its code "
-             "and data refer to), each heap block into its %d-byte malloc header and its data. An "
-             "object counts whole when any byte of it is written after init, so an array of "
-             "structures counts its full span however few entries the census saw written. Written "
-             "bytes alone (%d, the Regions table) undercount arrays and are not the gate figure." % (
-                 HEAP_HEADER, a["live_total"]))
-    L.append("")
-    roms = sorted({f for x in census.get("file_data") or [] for f in x["files"]})
-    L.append("| Live objects | Bytes | XSP bss kept | XSP bss replaced by the shim (verdict) |")
-    L.append("|---|---|---|---|")
-    L.append("| game state (game, XC library, data) | %d | RAM | RAM |" % fp["counted"])
-    L.append("| XSP's own: text variables $0-$1575, bss $17D98-$1DB0D, PCG_ALT heap block | %d | RAM | "
-             "replaced by the shim (port reserve) |" % fp["xsp"])
-    L.append("| reloaded file buffers%s | %d | RAM | ROM |" % (
-        " (%s)" % ", ".join(roms) if roms else "", fp["rom"]))
-    L.append("| XC stdio buffer and malloc headers | %d | RAM | dropped (file I/O and malloc go) |" % fp["drop"])
-    L.append("| **total** | | **%d** (margin %+d) | **%d** (margin %+d) |" % (
-        fp["kept"], budget - fp["kept"], fp["counted"], budget - fp["counted"]))
-    L.append("")
-    L.append("The verdict uses the spec's model (XSP's buffers go with XSP, loaded files go to ROM, "
-             "the C library's file I/O and malloc go), judged against %d with the stack rules "
-             "(WARN above %d, STOP above %d)." % (budget, STACK_RESERVE - STACK_WARN_MARGIN, STACK_RESERVE))
-    L.append("")
-    L.append("| Region | Written bytes | Live objects | Object bytes | Game state | XSP | ROM | Dropped |")
-    L.append("|---|---|---|---|---|---|---|---|")
-    for r in fp["by_region"]:
-        if r["objects"]:
-            L.append("| %s | %d | %d | %d | %d | %d | %d | %d |" % (
-                r["name"], r["live"], r["objects"], r["bytes"], r["counted"], r["xsp"], r["rom"], r["drop"]))
-    L.append("")
-    bss = sum(r["size"] for r in a["regions"] if r["kind"] == "bss")
-    if bss > budget:
-        L.append("Relocation: the spec's two-segment relocation (text to a ROM base, data and bss to "
-                 "one RAM base) cannot fit, because the bss alone is %d bytes. Plan 2 must remap the "
-                 "bss object by object (the same relocation-target objects as here): live game-state "
-                 "objects to RAM, ROM candidates to ROM, XSP's bss to the shim." % bss)
+        L.append("| Scenario | Status | Frames | Resume frame | Events (first frame) |")
+        L.append("|---|---|---|---|---|")
+        for s in info:
+            ff = s.get("first_frames") or {}
+            evs = s.get("events_seen") or {}
+            shown = ["%s %s (%s)" % (k, evs.get(k), ff.get(k, "?")) for k in REQUIRED_EVENTS + sorted(
+                k for k in evs if k not in REQUIRED_EVENTS) if evs.get(k)]
+            L.append("| %s | %s | %s | %s | %s |" % (s.get("scenario"), s.get("status"), s.get("frames"),
+                                                     s.get("init_end_frame"), ", ".join(shown)))
         L.append("")
+        for s in info:
+            log = s.get("log") or []
+            if not log:
+                continue
+            L.append("%s's run (the menu visits and the events, bombs and deaths left out):" % s.get("scenario"))
+            L.append("")
+            for f, text in log:
+                L.append("- %s: %s" % (f, text))
+            L.append("")
+
+    L.append("## Events")
+    L.append("")
+    L.append("Counts, summed over the scenarios (all reached by play).")
+    L.append("")
+    L.append("| Event | Count | Required |")
+    L.append("|---|---|---|")
+    for k in REQUIRED_EVENTS + sorted(k for k in ev if k not in REQUIRED_EVENTS):
+        L.append("| %s | %s | %s |" % (k, ev.get(k, 0), "yes" if k in REQUIRED_EVENTS else ""))
+    L.append("")
+    seen = {}
+    for s in info:
+        for t in ("config_seen", "kakushi_seen"):
+            for k in (s.get(t) or {}):
+                seen.setdefault(t, set()).add(k)
+    if seen:
+        L.append("Menu items written by the menu's own code: CONFIGURE %s; kakushi %s." % (
+            ", ".join(sorted(seen.get("config_seen", []))) or "-",
+            ", ".join(sorted(seen.get("kakushi_seen", []))) or "-"))
+        L.append("")
+    pp = census.get("pool_patch") or {}
+    if pp:
+        L.append("The pool patch: %d failed allocations, %d debris pieces refused (all scenarios)." % (
+            pp.get("failed_allocations", 0), pp.get("debris_refused", 0)))
+        L.append("")
+
     L.append("## Regions")
     L.append("")
     L.append("| Region | Kind | Start | Size | Live | of which file data | ROM cand. | Init only | Untouched | Live writers |")
     L.append("|---|---|---|---|---|---|---|---|---|---|")
     groups = {}
     for r in a["regions"]:
-        if r["kind"] in ("heap", "heap_free") and r["live"] == 0 and r["rom_candidate"] == 0:
-            key = r["kind"]
-        else:
-            key = None
-        if key:
-            g = groups.setdefault(key, {"n": 0, "size": 0, "init_only": 0, "untouched": 0})
+        if r["kind"] in HEAP_KINDS and r["name"] != "heap_head":
+            g = groups.setdefault(r["kind"], {"n": 0, "size": 0, "live": 0, "rom": 0, "init": 0, "untouched": 0})
             g["n"] += 1
             g["size"] += r["size"]
-            g["init_only"] += r["init_only"]
+            g["live"] += r["live"]
+            g["rom"] += r["rom_candidate"]
+            g["init"] += r["init_only"]
             g["untouched"] += r["untouched"]
             continue
         L.append("| %s | %s | %s | %d | %d | %d | %d | %d | %d | %s |" % (
             r["name"], r["kind"], _h(r["start"]), r["size"], r["live"], r.get("file_data_live", 0),
             r["rom_candidate"], r["init_only"], r["untouched"], _writers(r["writers"])))
-    for key, g in groups.items():
-        L.append("| %d other %s blocks | %s | - | %d | 0 | 0 | 0 | %d | %d | - |" % (
-            g["n"], "heap" if key == "heap" else "free heap", key, g["size"], g["init_only"], g["untouched"]))
-    L.append("| **total written bytes (stack excluded)** | | | | **%d** | %d | %d | | | |" % (
-        a["live_total"], a.get("file_data_live_total", 0),
-        sum(r["rom_candidate"] for r in a["regions"] if r["kind"] != "stack")))
+    for key in sorted(groups):
+        g = groups[key]
+        L.append("| %d %s (see Heap blocks) | %s | - | %d | %d | 0 | %d | %d | %d | - |" % (
+            g["n"], {"heap": "heap blocks used at the resume", "heap_free": "heap blocks free at the resume",
+                     "heap_gap": "gaps in the chain"}[key], key, g["size"], g["live"], g["rom"],
+            g["init"], g["untouched"]))
+    L.append("| **total written after the resume (stack excluded)** | | | | **%d** | %d | | | | |" % (
+        a["live_total"], a.get("file_data_live_total", 0)))
     L.append("")
-    by_kind = {}
-    for r in a["regions"]:
-        if r["kind"] != "stack":
-            by_kind[r["kind"]] = by_kind.get(r["kind"], 0) + r["live"]
-    L.append("Live by kind: " + ", ".join("%s %d" % (k, v) for k, v in sorted(by_kind.items(), key=lambda kv: -kv[1])) + ".")
     wt = {}
     for r in a["regions"]:
         if r["kind"] != "stack":
             for c, n in r["writers"].items():
                 wt[c] = wt.get(c, 0) + n
-    L.append("Live by first writer (a byte first written by different classes in different "
-             "scenarios counts once per class): " + _writers(wt) + ".")
+    L.append("Live by first writer: " + _writers(wt) + ".")
+    L.append("")
+
+    L.append("## Heap blocks")
+    L.append("")
+    L.append("The XC malloc chain (sizes with the 12-byte header). Named from `build/preinit/snapshot.json` "
+             "(the files each block holds, XSP's tables). Class: **rom** = read after the resume, "
+             "never written (ROM on the Neo Geo); **ram** = written after the resume; **stdio** = free "
+             "at the resume, then malloc'd by stdio for a floppy write (the score table's or "
+             "DEMO.REP's save: no file I/O on the Neo Geo); **free** = free at the resume and never "
+             "used; **untouched** = neither read nor written after the resume; **later** = made after "
+             "the resume inside a block free then (listed, its bytes counted in that block). The class "
+             "goes by the block's data: its 12-byte header is rewritten by malloc whenever a "
+             "neighbour is malloc'd or freed (shown apart).")
+    L.append("")
+    L.append("| Start | Size | Class | Live (data, header) | Read only | Content | Writers after the resume (pc count; scenarios) |")
+    L.append("|---|---|---|---|---|---|---|")
+    for h in a["heap"]:
+        ws = ", ".join("%s %d" % (_h(pc), n) for pc, n in h["writers"][:6])
+        if len(h["writers"]) > 6:
+            ws += " + %d more" % (len(h["writers"]) - 6)
+        if ws:
+            ws += "; " + ", ".join(h["write_scenarios"])
+        live = "%d (header %d)" % (h["live"], h["header_live"]) if h["header_live"] else str(h["live"])
+        L.append("| %s | %d | %s | %s | %d | %s | %s |" % (_h(h["start"]), h["size"], h["class"], live,
+                                                         h["read"], h["content"], ws or "-"))
+    tot = {}
+    for h in a["heap"]:
+        t = tot.setdefault(h["class"], [0, 0])
+        t[0] += 1
+        t[1] += h["size"]
+    L.append("")
+    L.append("By class: " + ", ".join("%s %d blocks (%d bytes)" % (c, tot[c][0], tot[c][1])
+                                      for c in HEAP_CLASSES if c in tot) + ".")
+    L.append("")
+
+    fp = a["footprint"]
+    L.append("## Footprint")
+    L.append("")
+    L.append("Objects: the memory split at every relocation target, each heap block into its header "
+             "and its data; an object counts whole when any byte of it is live. A first reading for "
+             "Task 8 (the layout decides).")
+    L.append("")
+    L.append("| Owner | Object bytes | What |")
+    L.append("|---|---|---|")
+    L.append("| counted | %d | the game's state (game, XC library, data, heap data written after the resume) |" % fp["counted"])
+    L.append("| xsp | %d | XSP's text variables and bss, the PCG_ALT work table, the PCG_DAT patterns "
+             "(written only by XSP's rotation option: C-ROM on the Neo Geo, where it cannot rotate): "
+             "the shim's |" % fp["xsp"])
+    L.append("| drop | %d | the recorder's buffer, malloc headers, stdio buffers |" % fp["drop"])
+    L.append("")
+    L.append("| Region | Written bytes | Live objects | Object bytes | Counted | XSP | Dropped |")
+    L.append("|---|---|---|---|---|---|---|")
+    for r in fp["by_region"]:
+        if r["objects"]:
+            L.append("| %s | %d | %d | %d | %d | %d | %d |" % (
+                r["name"], r["live"], r["objects"], r["bytes"], r["counted"], r["xsp"], r["drop"]))
     L.append("")
     L.append("## Biggest live objects")
     L.append("")
-    L.append("Live objects (see Footprint), largest first. Owner: RAM = game state; xsp = replaced by "
-             "the shim; rom = reloaded file data; drop = stdio or malloc.")
-    L.append("")
     L.append("| Region | Start | End | Size | Live | Writers | Owner | Known as |")
     L.append("|---|---|---|---|---|---|---|---|")
-    names = {"counted": "RAM", "xsp": "xsp", "rom": "rom", "drop": "drop"}
     for x in sorted(fp["objects"], key=lambda o: (-o["size"], o["start"]))[:30]:
         L.append("| %s | %s | %s | %d | %d | %s | %s | %s |" % (
             x["region"], _h(x["start"]), _h(x["start"] + x["size"] - 1), x["size"], x["live"],
-            _writers(x["writers"]), names[x["owner"]], x["label"]))
+            _writers(x["writers"]), x["owner"], x["label"]))
     L.append("")
+
+    ww = census.get("watched_writers") or {}
+    if ww:
+        L.append("## The input recorder's writers")
+        L.append("")
+        L.append("Every pc that wrote the input recorder's memory after the resume (MAME's pc at the "
+                 "access: from the instruction's second word to 2 past its end), with the count over "
+                 "all scenarios: in play the "
+                 "recorder stores each frame's input, in the attract demo it reads `DEMO.REP` back "
+                 "and moves the same pointers. Dropping the buffer means patching out every one of "
+                 "them (Task 8).")
+        L.append("")
+        L.append("| Memory | Writer pc | Writes |")
+        L.append("|---|---|---|")
+        for name in sorted(ww):
+            for pc, n in sorted(ww[name].items(), key=lambda kv: int(kv[0], 16)):
+                L.append("| %s | %s | %d |" % (name, _h(int(pc, 16)), n))
+        L.append("")
+
     fdl = census.get("file_data") or []
     if fdl:
         L.append("## Live bytes that are file data")
+        L.append("")
+        L.append("Live bytes equal to a piece of a game file at the end of every scenario that wrote "
+                 "them. v1.10 reads no file after the resume (it only writes SCORE.DAT and DEMO.REP), "
+                 "so these are tables loaded at start-up and moved since (the score table, shifted by "
+                 "the name entry); they stay game state.")
         L.append("")
         L.append("| Region | Start | Bytes | Files |")
         L.append("|---|---|---|---|")
@@ -812,14 +930,12 @@ def render_md(a, census):
     if tdw is not None:
         L.append("## Text and data written by the program")
         L.append("")
-        L.append("Text and data objects (split at relocation targets) that the program writes: "
-                 "written after init (live: RAM), or changed by init and never written after it (the "
-                 "end-of-run memory of a scenario differs from `sz2.bin` once relocation is undone). "
-                 "The census cannot see which code wrote during init: its during-init map also holds "
-                 "the PLZX depacker's copy of the whole image. A byte init writes with the value it "
-                 "already had does not show here.")
+        L.append("Text and data objects (split at relocation targets) written after the resume (live), "
+                 "or changed by the start-up and never written after it (the end-of-run memory "
+                 "differs from `sz2.bin` once relocation is undone: their value comes from the "
+                 "snapshot, not from `sz2.bin`).")
         L.append("")
-        L.append("| Region | Start | Size | Code | Written after init | Changed by init only | Known as |")
+        L.append("| Region | Start | Size | Code | Written after the resume | Changed by the start-up only | Known as |")
         L.append("|---|---|---|---|---|---|---|")
         for x in tdw:
             L.append("| %s | %s | %d | %s | %d | %d | %s |" % (
@@ -827,133 +943,46 @@ def render_md(a, census):
         L.append("")
     L.append("## ROM candidates")
     L.append("")
-    L.append("Read after init, never written after it (text is ROM anyway and not listed).")
-    L.append("")
-    L.append("- A ROM candidate (and an init-only object in text or data above) takes its value from "
-             "the post-init snapshot, not from `sz2.bin`: init writes some of them (detection results, "
-             "renderer state, XSP's variables). The end-of-run memory dumps serve as that snapshot for "
-             "bytes never written after init.")
-    path_only = [(n, v) for v, n in PATH_VARS if _is_rom_candidate(census, v)]
-    L.append("- \"ROM candidate\" depends on the paths the census ran: each one needs static "
-             "confirmation (no write instruction targets it) before it moves to ROM. %sCode that runs "
-             "only in ACCHOH mode or with the debug flag set never ran, so variables only it writes "
-             "look read-only or untouched here. The KAKUSI variables (muteki $221F8, stage $221FA, "
-             "acchoh $221F6) become RAM if KAKUSI stays reachable in the port." % (
-                 "ROM candidates here only because no scenario took the KAKUSI or debug paths (the "
-                 "census's own muteki poke is not counted): %s. " % ", ".join(
-                     "%s %s" % (n, _h(v)) for n, v in path_only) if path_only else ""))
-    L.append("")
-    L.append("Per region:")
+    L.append("Read after the resume, never written after it (text is ROM anyway and not listed; heap "
+             "blocks: see Heap blocks). Each depends on the paths the census ran.")
     L.append("")
     for r in a["regions"]:
-        if r["rom_candidate"] and r["kind"] != "text":
+        if r["rom_candidate"] and r["kind"] not in ("text",) + HEAP_KINDS:
             L.append("- %s (%s, %s): %d" % (r["name"], _h(r["start"]), r["kind"], r["rom_candidate"]))
-    L.append("")
-    L.append("Largest runs (gaps under 16 bytes merged):")
     L.append("")
     L.append("| Region | Start | Span | Bytes | Known as |")
     L.append("|---|---|---|---|---|")
     for x in a["rom_runs"][:20]:
         L.append("| %s | %s | %d | %d | %s |" % (x["region"], _h(x["start"]), x["span"], x["bytes"], x["label"]))
     L.append("")
-    L.append("## Heap blocks")
-    L.append("")
-    L.append("XC malloc chain inside the program's own Human68k block (12-byte headers: prev, end, "
-             "next; the arena head is 16 bytes). Size includes the header. Content = files of "
-             "`GAME/` found in the block's data at the first title frame.")
-    L.append("")
-    L.append("| Start | Size | Used | Live | Live writers | ROM cand. | Content |")
-    L.append("|---|---|---|---|---|---|---|")
-    rmap = {r["start"]: r for r in a["regions"] if r["kind"] in ("heap", "heap_free")}
-    for hb in census.get("heap_blocks", []):
-        r = rmap.get(hb["start"], {})
-        L.append("| %s | %d | %s | %d | %s | %d | %s |" % (
-            _h(hb["start"]), hb["size"], "yes" if hb.get("used") else "free", r.get("live", 0),
-            _writers(r.get("writers", {})), r.get("rom_candidate", 0), hb.get("content") or "-"))
-    L.append("")
     L.append("## Stack")
     L.append("")
     st = census.get("stack", {})
     if st:
         hi = st.get("hi")
+
         def depth(k):
             return (hi - st[k]) if st.get(k) is not None and hi is not None else "?"
-        L.append("- C stack (moved there by the XC startup): %s-%s (%d bytes reserved by the "
-                 "original)." % (_h(st.get("lo", 0)), _h(hi or 0), (hi or 0) - st.get("lo", 0)))
-        L.append("- Deepest byte written after init: %s bytes below the top; during init: %s; "
-                 "lowest sp sampled at frame ends: %s." % (
-                     depth("min_written_after_init"), depth("min_written_during_init"),
-                     depth("min_sp_sampled")))
+        L.append("- C stack (the XC startup's): %s-%s (%d bytes reserved by the original)." % (
+            _h(st.get("lo", 0)), _h(hi or 0), (hi or 0) - st.get("lo", 0)))
+        L.append("- Deepest byte written after the resume: %s bytes below the top (pc %s); before it: "
+                 "%s; lowest sp sampled at frame ends: %s." % (
+                     depth("min_written_after_init"), _pc(st.get("min_written_any_pc")),
+                     depth("min_written_during_init"), depth("min_sp_sampled")))
         if st.get("min_written_by_program") is not None:
-            L.append("- Deepest byte written after init by code in the image (game, XSP, XC library): "
-                     "%s bytes below the top." % depth("min_written_by_program"))
-        pcs = [(s.get("scenario"), (s.get("stack") or {})) for s in census.get("scenario_info", [])]
-        rows = ["%s: %s (pc %s) / program %s (pc %s)" % (
-                    n, (hi - x["min_written_after_init"]) if x.get("min_written_after_init") is not None else "?",
-                    _pc(x.get("min_written_any_pc"), census.get("program_base")),
-                    (hi - x["min_written_by_program"]) if x.get("min_written_by_program") is not None else "?",
-                    _pc(x.get("min_written_by_program_pc"), census.get("program_base")))
-                for n, x in pcs if x]
-        if rows:
-            L.append("- Per scenario, deepest after init (pc of the write, game-relative; outside "
-                     "the image = IOCS/DOS ROM or RAM code): " + "; ".join(rows) + ".")
+            L.append("- Deepest byte written after the resume by code in the image: %s bytes (pc %s)." % (
+                depth("min_written_by_program"), _pc(st.get("min_written_by_program_pc"))))
     L.append("")
-    L.append("## Events seen")
+    L.append("## How the scenarios get there")
     L.append("")
-    L.append("Counts, summed over the scenarios:")
-    L.append("")
-    L.append("| Event | Count |")
-    L.append("|---|---|")
-    timed = []
-    for k in REQUIRED_EVENTS + sorted(k for k in ev if k not in REQUIRED_EVENTS):
-        v = ev.get(k, 0)
-        if isinstance(v, dict) or k in FRAME_EVENTS or k in MAX_EVENTS:
-            timed.append(k)
-            continue
-        L.append("| %s | %s |" % (k, v))
-    if timed:
-        L.append("")
-        L.append("Frames: the earliest over the scenarios (loop2_stage1_frames: the longest time spent "
-                 "in the second loop's stage 1):")
-        L.append("")
-        L.append("| Event | Frame or frames |")
-        L.append("|---|---|")
-        for k in timed:
-            v = ev[k]
-            if isinstance(v, dict):
-                v = ", ".join("stage %s: frame %s" % kv for kv in sorted(v.items()))
-            elif k in MAX_EVENTS:
-                v = "%s frames" % v
-            else:
-                v = "frame %s" % v
-            L.append("| %s | %s |" % (k, v))
+    for n in HOW:
+        L.append("- " + n)
     L.append("")
     L.append("## Notes")
     L.append("")
     for n in NOTES:
         L.append("- " + n)
-    deaths = []
-    for s in census.get("scenario_info", []):
-        e = s.get("events_seen") or {}
-        if isinstance(e.get("player_died"), (int, float)) and e["player_died"] > 0:
-            st = e.get("stage_reached") or {}
-            deaths.append("%s (stages reached: %s)" % (s.get("scenario"), ", ".join(sorted(st)) or "?"))
-    if deaths:
-        L.append("- Deaths: player_died only in %s; the death, respawn, continue and game-over paths "
-                 "ran only in those stages." % "; ".join(deaths))
     L.append("")
-    info = census.get("scenario_info", [])
-    if info:
-        L.append("## Scenarios")
-        L.append("")
-        L.append("| Scenario | Options | Status | Frames | Init end | Stray marks |")
-        L.append("|---|---|---|---|---|---|")
-        for s in info:
-            o = s.get("options") or {}
-            L.append("| %s | %s | %s | %s | %s | %s |" % (
-                s.get("scenario"), ", ".join("%s=%s" % kv for kv in sorted(o.items())), s.get("status"),
-                s.get("frames"), s.get("init_end_frame"), (s.get("stray") or {}).get("count", "-")))
-        L.append("")
     return "\n".join(L) + "\n"
 
 
@@ -964,38 +993,21 @@ def main(argv=None):
     ap.add_argument("--md")
     ap.add_argument("--game-dir")
     ap.add_argument("--orig-dir", help="build/orig: sz2.bin + sz2.json (relocation targets = objects)")
-    ap.add_argument("--budget", type=int, default=BUDGET)
+    ap.add_argument("--preinit", help="build/preinit: snapshot.json names the heap blocks")
     a = ap.parse_args(argv)
     scens = []
     for p in a.scenarios:
         with open(p) as f:
             s = json.load(f)
-        for hb in s.get("heap_blocks", []):
-            if hb.get("dump"):
-                hb["dump"] = os.path.join(os.path.dirname(os.path.abspath(p)), hb["dump"])
         if s.get("memory_dump"):
             s["memory_dump"] = os.path.join(os.path.dirname(os.path.abspath(p)), s["memory_dump"])
         scens.append(s)
-    files = load_game_files(a.game_dir) if a.game_dir else None
     census = merge(scens)
-    if files is not None:
-        sizes = xsp_mem_sizes(files.get(os.path.join("XSP_DAT", "XSP_MEM.cnf"), b""))
-        names = {}
-        for hb in census["heap_blocks"]:
-            if hb.get("used") and hb.get("dump") and os.path.exists(hb["dump"]):
-                with open(hb["dump"], "rb") as f:
-                    hb["content"] = identify(f.read(), files)
-            elif not hb.get("content"):
-                hb["content"] = "?" if hb.get("used") else "free"
-            lab = size_label(hb["size"], sizes)
-            if lab and hb.get("used"):
-                hb["content"] = lab if hb["content"] == "?" else "%s; %s" % (lab, hb["content"])
-            names[hb["start"]] = hb["content"]
-        for r in census["regions"]:
-            if r["start"] in names and r["kind"].startswith("heap"):
-                r["content"] = names[r["start"]]
-    if files is not None:
-        mark_file_data(census, scens, files)
+    if a.preinit:
+        with open(os.path.join(a.preinit, "snapshot.json")) as f:
+            label_heap(census, json.load(f))
+    if a.game_dir:
+        mark_file_data(census, scens, load_game_files(a.game_dir))
     if a.orig_dir:
         with open(os.path.join(a.orig_dir, "sz2.bin"), "rb") as f:
             image = f.read()
@@ -1013,25 +1025,21 @@ def main(argv=None):
                     seen += 1
         if seen:
             census["text_data_writes"] = text_data_writes(census, changed)
-    scen_dir = os.path.commonpath([os.path.dirname(os.path.abspath(p)) for p in a.scenarios])
-    for hb in census["heap_blocks"]:
-        if hb.get("dump"):
-            hb["dump"] = os.path.relpath(hb["dump"], scen_dir)
-    res = analyze(census, a.budget)
-    census["verdict"] = {k: res[k] for k in ("verdict", "live_total", "budget", "missing_events", "stack_depth")}
-    census["footprint"] = res["footprint"]
+    res = analyze(census)
+    census["verdict"] = {k: res[k] for k in ("verdict", "live_total", "missing_events", "stack_depth")}
+    census["heap"] = res["heap"]
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     write(a.out, census)
     if a.md:
         with open(a.md, "w") as f:
-            f.write(render_md(res, census))
-    fp = res["footprint"]
-    print("census: %d scenarios, written %d B, objects: XSP bss kept %d / replaced %d (verdict) of "
-          "budget %d, stack depth %s -> verdict %s%s" % (
-        len(scens), res["live_total"], fp["kept"], fp["counted"], res["budget"], res["stack_depth"],
-        res["verdict"],
-        (" (missing: %s)" % ", ".join(res["missing_events"])) if res["missing_events"] else ""))
-    return 0
+            f.write(render_md(analyze(load(a.out)), load(a.out)))
+    by_region = ", ".join("%s %d" % (r["name"], r["live"]) for r in res["regions"]
+                          if r["live"] and r["kind"] != "stack" and not r["name"].startswith("heap_"))
+    print("census: %d scenarios, %d bytes written after the resume (%s; heap %d), stack depth %s -> %s%s" % (
+        len(scens), res["live_total"], by_region,
+        sum(r["live"] for r in res["regions"] if r["name"].startswith("heap_")), res["stack_depth"],
+        res["verdict"], (" (missing: %s)" % ", ".join(res["missing_events"])) if res["missing_events"] else ""))
+    return 1 if res["missing_events"] else 0
 
 
 if __name__ == "__main__":

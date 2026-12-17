@@ -130,7 +130,7 @@ def device(addr):
     return "unknown"
 
 
-TRAPS = {4: "MCDRV"}
+TRAPS = {2: "PCM8A", 4: "MCDRV"}   # PCM8A: recognised by v1.10 by its ID before the trap #2 handler
 
 
 def register(addr):

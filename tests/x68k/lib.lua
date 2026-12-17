@@ -5,33 +5,52 @@
 if X68K_LIB then return X68K_LIB end
 local lib = {}
 
--- Game-relative offsets (base-0 image offsets; add lib.base()) of the original's globals.
--- How each was found: docs/notes/game-globals.md. All words unless noted.
+-- Where Human68k loads v1.10's SZ2.X in MAME x68000 (absolute): tools/v110.py's BASE.
+lib.BASE = 0x065AE0
+
+-- Game-relative offsets (base-0 image offsets; add lib.base()) of v1.10's globals: tools/v110.py's G,
+-- name for name (tests/tools/test_v110.py); evidence in docs/notes/v110-recon.md "The globals".
+-- All words unless noted.
 lib.G = {
-  debug        = 0x221F0, -- debug flag (KAKUSI gate); main clears it, nothing sets it
-  muteki       = 0x221F8, -- KAKUSI invincibility: non-zero skips the player hit test
-  stage        = 0x221FA, -- 1, 2, 3 = the bonus stage; 4 wraps to 1
-  acchoh       = 0x221F6, -- KAKUSI "ACCHOH": extra random enemies in stage 1
-  score        = 0x22200, -- long, binary; shown in hex on the HUD
-  score_add    = 0x221FC, -- long, points pending, folded into score every 4th frame
-  lives        = 0x221AC, -- spare ships (2 at start); dying at 0 ends the game
-  bombs        = 0x22196, -- bombs in stock (3 at start and after a death; pickups add up to 8)
-  game_over    = 0x2220A, -- 0 while playing; set to 1 ends the play loop (GAME OVER)
-  game_state   = 0x2220A, -- no state variable exists: see game-globals.md "Game state"
-  frame        = 0x22210, -- game frame counter (counts only inside the play loop)
-  phase        = 0x2B8A6, -- stage script phase: $100 start ... $1x0 sections, $200 clear
-  phase_timer  = 0x2B8A8, -- frames since the phase began
-  boss         = 0x22208, -- boss alive: boss handlers set $20 each frame, decays to 0
-  death_timer  = 0x221A8, -- 0 alive; counts up from the hit (respawn at $51)
-  invuln       = 0x221AA, -- post-respawn invulnerability frames ($100 at spawn)
-  player_x     = 0x27894, -- 1/64 px, clamped $400-$4000
-  player_y     = 0x27892, -- 1/64 px, clamped $400-$3F00
-  char_table   = { base = 0x278A6, size = 0x80, count = 128, handler = 0x18,
-                   alloc_bitmap = 0x27896 }, -- object array; +$18 = per-frame handler (long)
-  str_title    = 0x29D0,  -- "START" (read when the title menu is drawn)
-  str_gameover = 0x3FA8,  -- the game over's text
-  str_kakusi   = 0x30CA,  -- KAKUSI's header
+  game_over     = 0x4A0C4, -- set 1 when out of lives; cleared at play-loop entry
+  kakushi_stage = 0x4A0E0, -- kakushi STAGE (low nibble) and loop (>> 4); the CONTINUE block's stage
+  game          = 0x4A0EA, -- the current game's 14-byte block (the stage at +4)
+  stage         = 0x4A0EE, -- low nibble the stage (1-7), bit 4 the second loop
+  muteki        = 0x4A104, -- non-zero skips the player hit test
+  boss_only     = 0x4A10A, -- kakushi BOSS_ONLY
+  debug         = 0x4A110, -- kakushi DEBUG_MODE
+  player_x      = 0x4CC9E,
+  player_y      = 0x4CCA0,
+  free_stack    = 0x4CD1E, -- the free-slot pointer stack (383 longs)
+  list_head     = 0x4D33C, -- long: the active object list's head (+$1E next, +$24 handler)
+  pool          = 0x4D39E, -- the object pool, 383 slots x $80
+  list_tail     = 0x5931E, -- long: the active object list's tail
+  free_count    = 0x59322, -- free slots
+  death_timer   = 0x59398, -- 0 alive; 1 on the hit, counts up; respawn at $50, game over at $68
+  invuln        = 0x5939A, -- $100 frames at (re)spawn
+  lives         = 0x5939C, -- spare ships, 2 at start
+  replay        = 0x61FFC, -- the input recorder's buffer ($61FFC-$81FFB)
+  str_start     = 0x3C793, -- the title menu's "START" (data), read when the menu is drawn
 }
+
+-- The fire routine and the player's shot array: tools/v110.py's FIRE, name for name
+-- (tests/tools/test_v110.py; docs/notes/v110-gate.md "The player's shots").
+lib.FIRE = {
+  routine     = 0x6470,  -- the fire routine (once a play frame)
+  routine_end = 0x6BA6,  -- the next function
+  buttons     = 0x9049A, -- this frame's buttons: the routine's first read (at $6478)
+  exit_store  = 0x6768,  -- move.w d3,shots_free: its last store
+  shots       = 0x4BD1E, -- the shot array, 30 entries x $80 (y = 0: free)
+  shots_last  = 0x4CB9E, -- its last entry
+  shots_free  = 0x9048C, -- the entries free
+  obj_free    = 0x410E,  -- FREE, the pool's free routine
+  read_ret    = 0x105A,  -- the fire read's return address, read_depth bytes above strig's
+  read_depth  = 16,
+  burst       = 0x90496, -- the burst's step counter (-1 idle)
+  queue       = 0x90498, -- the presses queued
+  burst_steps = 12,      -- a burst's steps (counter 0-11)
+}
+lib.SHOT_SLOTS = 30
 
 local machine = manager.machine
 local cpu = machine.devices[":maincpu"]
@@ -54,10 +73,13 @@ local function sig_bytes()
   return t
 end
 
--- Scan RAM for the game text; returns base address or nil (cached once found).
+-- The game text at lib.BASE, else the first place a scan of RAM finds it; returns the base address
+-- or nil (cached once found). Before the program is loaded the scan can match a disk buffer holding
+-- SZ2.X's first sector (v1.10's $0151B6): scripts that know the program is loaded take lib.BASE.
 function lib.find_program(force)
   if base and not force then return base end
   if force then base = nil end
+  if lib.try_program(lib.BASE) then return base end
   local sig = sig_bytes()
   local first
   for i = 1, 64 do if sig[i] then first = i break end end

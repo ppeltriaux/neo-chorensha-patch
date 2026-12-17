@@ -1,21 +1,71 @@
-"""Linker: the game's code and start-up snapshot placed in P-ROM and RAM for the Neo Geo.
+"""Linker: v1.10's code and start-up snapshot placed in P-ROM and RAM for the Neo Geo.
 
   .venv/bin/python -I tools/link.py --orig build/orig --preinit build/preinit \\
-      --layout build/link/layout.json --out build/link                         (make link)
+      --layout build/link/layout.json --out build/link [--groups a,b]          (make link)
   .venv/bin/python -I tools/link.py --digests --orig build/orig     (TABLE_SHA1, after a table edit)
 
+Hook groups (GROUPS: title, demo, coop, presentation, autofire, kakushi, sound): the v0.10 port's
+hook tables (TITLE_CODE with CONFIG_ROWS, TITLE_HOOKS, GAME_HOOKS, GAME_CODE, SHIM_ENTRIES,
+SHIM_VARS, SOUND), each later plan's starting point, re-pointed to v1.10's sites group by group;
+GROUP_OF gives every entry its group. Only the entries of the groups --groups names are linked
+(none by default: v1.10 Plan 2); the rest of the link is "core". A group in V010_GROUPS (its
+tables' sites still v0.10's) is refused outright; each later plan removed its group from it once
+its sites were v1.10's (presentation, v1.10 Plan 3 Task 10; sound, Plan 4 Task 6; title, autofire
+and kakushi, Plan 5 Tasks 2-4; demo, Plan 5 Task 6; coop, the v1.10 co-op plan's Task 2): none is
+left. The code tables are also
+digest-checked: a table none of whose entries is linked is not checked, one with any entry linked
+is checked whole (TABLE_SHA1 is over all its sites); SHIM_ENTRIES (each entry's 6 bytes, or the
+bytes its third field gives) and SHIM_VARS (each variable's witness instruction, which must hold a
+relocation to the variable's offset) are digest-checked the same way since v1.10 Plan 3 Task 1, and emptied of v0.10's entries
+(the presentation plan fills them with v1.10's); SOUND (v1.10 Plan 4 Task 6) the same way as
+SHIM_VARS: each table's witness instruction must hold a relocation to it, the digest is over both.
+patches.json gives each patch its group and lists the groups; game.inc defines GRP_<name> (the
+shim's one assembler symbol per group) for the groups on only.
+
+The group sound (v1.10 Plan 4; on in the cart as it ships, make link GROUPS=presentation,sound;
+docs/notes/v110-sound.md) patches none of the game's code: the game's MCDRV calls are caught at
+the trap #4 vector and its IOCS ADPCM calls at trap #15's, both the shim's, which records each in
+its ring for the VBlank's drain to the Z80. What the group links: SOUND's two witnesses (se_play's
+`lea` of the cue table, bgm_play's of the tune table: data checks, their digest TABLE_SHA1
+["sound"]) and game.inc's SND_CUE_TABLE, SND_TUNE_PTR_<t> and SND_TUNE_PTRS (sound_equates: the 13
+tunes in v110.TUNES' order); and one shim entry, BlankWait, a whole-routine jmp over the blank wait
+$2FF62 (SHIM_ENTRIES: its 30 bytes digested), which gives _ADPCMSNS's busy model one game step for
+each blank it waits (the menus, the stage start, the game over, the pause; in play the step's tick
+is at xsp's queue wait, the shim's own). Like every hook, code edit and shim entry, it may not lie
+on a fixed screen's xsp_out site or a relist clear (fixed_views()); none of the group's does.
+
+The cabinet's four groups (v1.10 Plan 5; on in the cart as it ships, make link
+GROUPS=presentation,sound,title,autofire,kakushi,demo; docs/notes/v110-cabinet.md, its map): title
+(TITLE_CODE's title-menu edits, TITLE_HOOKS' Title_Hook sites, the settings' SHIM_VARS: the coin-op
+title and its credits, the BIOS hand-over's title side, CREDITS, the title less its exit), autofire
+(TITLE_CODE's CONFIGURE edits with CONFIG_ROWS, TITLE_HOOKS' Config_Hook sites: CONFIGURE's nine
+lines, AUTO FIRE in SCREEN's place, the burst every 12 steps), kakushi (TITLE_CODE's gate and menu
+edits, Title_Hook's two sites there: the v0.10 port's code on CONFIGURE, v1.10's own gate closed,
+SAVE DEMO.REP gone) and demo (five SHIM_VARS: the BIOS's demo played by the game from DEMO.REP,
+its reads ended at the recording's bound). Each left V010_GROUPS in its task (2, 3, 4, 6) with
+v1.10's sites and digests. None lies on fixed_views()'s sites.
+
+The group coop (the v1.10 co-op plan; on in the cart as it ships since its Task 2, make link
+GROUPS=...,demo,coop; docs/notes/v110-coop.md): GAME_HOOKS' sites (v110.COOP["sites"]: the
+play loop's ship call, the fire routine's bomb-timer read, the ship's box, the hit routine's shots
+test, the game over's score_add read, the item spawner's extends read; since then the ending's
+start and the name entry's two calls), GAME_CODE's bra.s over the play loop's other calls, and its
+SHIM_VARS (Task 2's three -- the bomb timer, score_add, the stage counter Coop_Pass clears -- and
+the later tasks' context runs, shots, list, score and stage words: 22 now); src/shim/coop.asm.
+
 Inputs: sz2.bin/sz2.json (text, relocations), inventory.json (I/O operands, XSP entries), the
-start-up snapshot (build/preinit: memory.bin, below_base.bin, snapshot.json) and the object
-layout (build/link/layout.json, tools/layout.py). layout.json decides every address; this tool
-only carries the bytes there and rewrites the words that hold addresses.
+start-up snapshot (build/preinit: memory.bin, below_base.bin, snapshot.json; bgtext.bin if there:
+v1.10 has none) and the object layout (build/link/layout.json, tools/layout.py). layout.json
+decides every address; this tool only carries the bytes there and rewrites the words that hold
+addresses.
 
 Bytes. Every object takes its snapshot value (memory.bin; below_base.bin for the command line,
 environment and PSP). The text sits in place at GAME_ROM; the other ROM objects at their layout
 address (those the game reloads from a file after the resume point hold the file's bytes
 instead: FILE_RELOADS); then SHIM_DEAD (64 bytes of $FF). RAM objects go into the RAM image
-(copied by the shim to RAM_LO at boot). The stack's live part (sp .. the original's top) is the
-stack image, put at the same distance below the Neo Geo stack top. Shim and drop objects have no
-copy.
+(RAM_LO .. RAM_LO + ram_used), kept in ROM as runs: the shim clears the window, then copies them.
+The stack's live part (sp .. the original's top) is the stack image, put at the same distance
+below the Neo Geo stack top. Shim and drop objects have no copy.
 
 Words (patches.json lists each, with its old and new value and what it means):
   reloc / pointer  every relocation word and every snapshot pointer (memory.bin, below the base)
@@ -24,29 +74,36 @@ Words (patches.json lists each, with its old and new value and what it means):
                    it; an address not inside any object but at one's end maps to that object's
                    end; layout's end_pointers use their map_to. Targets in shim/drop objects map
                    into SHIM_DEAD (offset kept for objects of at most 64 bytes, else its start:
-                   flagged "dead"). Tagged pointers (pointer_tags) keep their top byte.
-  xsp_entry        the 16 XSP C entries (snapshot.json xsp_entries, each confirmed against
-                   inventory.json's xsp / xsp_unmatched) become `jmp XSPJT_<name>` (abs long,
-                   6 bytes; the XSP code behind is dead). XSPJT_<name> is a 6-byte slot of the
+                   flagged "dead"). Tagged pointers (pointer_tags) keep their top byte. A pointer
+                   word of POINTER_BIAS (a sentinel the code reaches another object through by a
+                   displacement) maps through that object instead.
+  xsp_entry        the 19 XSP entries (snapshot.json xsp_entries, each the same as inventory.json's
+                   xsp_entries entry; the 7 XSP 1.99 has no name for named by v110.XSP_PORT_NAMES)
+                   become `jmp XSPJT_<name>` (abs long, 6 bytes; abs short, 4 bytes, where the
+                   next entry is less than 6 bytes on: xobj_set_st; XSP's code, v110.XSP_TEXT,
+                   is dead). XSPJT_<name> is a 6-byte slot of the
                    jump table at XSP_JT in the shim's low P-ROM: game.asm pins each slot (its own
                    org) and fills it with `jmp (Shim_<name>).l`, resolved by the cart's
                    assembler. A missing Shim_<name> fails the assembly unless the shim opts out
                    explicitly with XSP_STUB_<name> (then the slot is `illegal`: a tripwire the
                    fault handler reports).
                    Relocation words under a jmp are superseded (listed).
-  shim_entry       the game routines the shim replaces (SHIM_ENTRIES: the text routines $1618,
-                   $173C, $1888, Plan 3 Task 3) the same way: `jmp SHIMJT_<name>`, a slot after
-                   the XSP slots filled with `jmp (Shim_<name>).l` (a missing Shim_<name> fails
-                   the assembly). The game variables those replacements use (SHIM_VARS) get
-                   GV_<name> equates: their Neo Geo address (the ones they write must be RAM); an
-                   entry with a size covers that many bytes, which must lie in one object.
+  shim_entry       the game routines the shim replaces (SHIM_ENTRIES: {name: (entry, group)},
+                   empty until the presentation plan) the same way: `jmp SHIMJT_<name>`, a slot
+                   after the XSP slots filled with `jmp (Shim_<name>).l` (a missing Shim_<name>
+                   fails the assembly). The game variables those replacements use (SHIM_VARS:
+                   {name: (offset, written, size, witness_pc, group)}) get GV_<name>: their Neo
+                   Geo address (the ones they write must be RAM); size bytes, which must lie in
+                   one object; witness_pc an instruction that holds a relocation to the offset.
   io               absolute I/O operands ($E00000-$EFFFFF, inventory.json io, game and library
-                   code: XSP's code is dead) fold into the 4 KB shadow at IO_SHADOW: the
-                   addresses are grouped in clusters (gaps under IO_CLUSTER_GAP), each cluster
-                   placed whole (relative offsets and parity kept) one after the other; the fold
-                   map is patches.json's io_fold. More than 4 KB of clusters, or an operand that
-                   cannot be found uniquely in its instruction, fails the build. IO_REDIRECT
-                   sends chosen operands elsewhere instead (a constant byte: see its note).
+                   code: XSP's code, v110.XSP_TEXT, is dead; a PC-relative site's in its stub)
+                   fold into the shadow at IO_SHADOW (shim.inc's SHIM_IOSH, IOSH_SIZE bytes):
+                   the addresses are grouped in clusters (gaps under IO_CLUSTER_GAP), each
+                   cluster placed whole (relative offsets and parity kept) one after the other;
+                   the fold map is patches.json's io_fold. More than IOSH_SIZE bytes of
+                   clusters, or an operand that cannot be found uniquely in its instruction,
+                   fails the build. IO_REDIRECT sends chosen operands elsewhere instead (a
+                   constant byte: see its note).
   io_ptr           register-based I/O whose READS the game depends on after the resume point
                    (IO_PTR_SHADOW, the Task 5 decisions in docs/notes/shim.md): the base
                    immediate becomes the shadow address of the same register (its cluster must
@@ -56,22 +113,19 @@ Words (patches.json lists each, with its old and new value and what it means):
                    instruction becomes one of the same size that touches no I/O (the site's
                    bytes are checked: see "The tables" below; no relocation word may lie under
                    it).
-  title_code       the title's own edits (TITLE_CODE): the call that draws its placeholder
-                   text (presentation plan Task 1) and, Plan 5 Task 3, the menu's "exit"
-                   and its cursor limit, the copyright and version rows; Plan 5 Task 5, its
-                   menus': KAKUSI's gate (the debug-flag test), CONFIG's item 1 (SCREEN's prints and
-                   handler) and every CONFIG row two up (CONFIG_ROWS); 2026-10-28, CONFIG's item 0
-                   (XSP MODE) gone, its prints nops and the items' numbering one down, the other
-                   lines four up. The same checks as io_code; a table of its own because it is not
-                   I/O.
-  title_hook       the title's hooks (TITLE_HOOKS, Plan 5 Tasks 3 and 5: Title_Hook, CONFIG's
-                   Config_Hook): a 4-byte instruction with no
+  title_code       the title's own edits (TITLE_CODE, v1.10 Plan 5 Task 2: the cursor's wrap
+                   over four items, so exit is never chosen; CONFIGURE's and kakushi's with their
+                   groups, Tasks 3 and 4, and CONFIGURE's rows, CONFIG_ROWS; two of them a jump
+                   table's words, TITLE_DATA). The same checks as io_code; a table of its own
+                   because it is not I/O.
+  title_hook       the title's hooks (TITLE_HOOKS, v1.10 Plan 5 Task 2: Title_Hook's four sites;
+                   Task 3 adds CONFIGURE's, Task 4 kakushi's gate and labels): a 4-byte instruction with no
                    relocation word becomes `jsr HOOKJT_<label>.w`, a jump-table slot after the
                    shim entries' (one per label, whatever its sites) that game.asm fills with
                    `jmp (<label>).l` (a missing label fails the assembly); the shim's <label>
                    does the instruction's work too.
   game_hook        the game's own hooks (GAME_HOOKS, two-player plan Task 1: the co-op's, src/shim/
-                   coop.asm; the labels lie above game.asm, coop.asm's COOP_CODE after DEMO_DATA,
+                   coop.asm; the labels lie above game.asm, coop.asm's COOP_CODE after PAL_DATA,
                    so no ifd: a missing one is an undefined symbol). A 4-byte site (no relocation
                    or pointer word under it) becomes `jsr GHOOKJT_<label>.w`, returning to at + 4:
                    a jump table of its own at GHOOK_JT ($7F00, GHOOK_MAX 6-byte slots, one per
@@ -81,10 +135,11 @@ Words (patches.json lists each, with its old and new value and what it means):
                    (<label>).l` itself, returning to at + 6 (no slot: game.bin holds `jsr $0.l`
                    there and game.asm assembles the instruction between two pieces of game.bin);
                    its relocation word is superseded (listed) as under an XSP jmp. The site's
-                   bytes are checked and must be one instruction; <label> does its work, CCR
-                   included.
+                   bytes are checked and must be one instruction (a 4-byte site whole
+                   instructions: v1.10's ship_slot is two moveqs, the co-op plan's Task 2);
+                   <label> does its work, CCR included.
   game_code        the game's own code edits around them (GAME_CODE, two-player plan R5: the play
-                   loop's second and third calls -> a bra.s over them, Coop_Pass making all three):
+                   loop's later calls -> a bra.s over them, Coop_Pass making them all):
                    as title_code, but relocation words wholly inside the edit are superseded
                    (listed); the site's bytes and the new ones must each decode to whole
                    instructions.
@@ -92,49 +147,66 @@ Words (patches.json lists each, with its old and new value and what it means):
                    site becomes `jsr <stub>.w` (+ nop padding) to a stub in PCREL_STUBS doing
                    the same access with an absolute long address, then rts (CCR kept). Forms the
                    stub cannot express (indexed, stack-relative, pea, flow control) fail.
+  build_code       the build's own patches (BUILD_CODE, core, v1.10 Plan 2 Task 2): the pool patch
+                   (256 slots; the debris spawner -> jmp GAME_DEBRIS_STUB), layout's cuts at their
+                   entry (each cuts.functions entry must have a site), XSP's rotation option,
+                   the input recorder's record halves bypassed. As game_code, whole instructions
+                   both ways; a relocation word under a site lies wholly inside it and is
+                   superseded when the edit changes its bytes, rewritten as usual when an Orig
+                   piece keeps them; Addr pieces are original offsets' Neo Geo addresses, Sym
+                   pieces the build stubs' (BUILD_STUBS: code after the PC-relative stubs in
+                   stubs.bin, GAME_<name>). Then every instruction layout lists in
+                   dropped_writers must be under a site or unreachable once main resumes in the
+                   patched text (reachable_patched), or the link fails.
 DOS F-line words, trap #15 and trap #4 are left as they are (the shim's vectors catch them).
 
-The tables (IO_CODE, TITLE_CODE, TITLE_HOOKS, GAME_HOOKS, GAME_CODE) carry no byte of the original
-program. A site is its address and size; the bytes there are the user's, checked by one SHA1 per
-table (TABLE_SHA1) over its sites' (address, size, bytes) in sz2.bin (site_digest: a per-site hash
-of 2-6 bytes would give the bytes away). The new bytes are ours, as hex, except where they hold 3
-bytes or more in a row that the original has: that run is an Orig(at, n) piece, n bytes copied
-from the user's text at link time (split_ours), its source in the table's digest too. A table
-changed (a site, a size, an Orig piece) gets its digest printed by `link.py --digests`.
+The tables (IO_CODE, TITLE_CODE, TITLE_HOOKS, GAME_HOOKS, GAME_CODE, BUILD_CODE with BUILD_STUBS)
+carry no byte of the original program. A site is its address and size; the bytes there are the
+user's, checked by one SHA1 per table (TABLE_SHA1) over its sites' (address, size, bytes) in sz2.bin
+(site_digest: a per-site hash of 2-6 bytes would give the bytes away). The new bytes are ours, as
+hex, except where they hold 3 bytes or more in a row that the original has: that run is an Orig(at,
+n) piece, n bytes copied from the user's text at link time (split_ours), its source in the table's
+digest too. A table changed (a site, a size, an Orig piece) gets its digest printed by `link.py
+--digests`.
 
 Low P-ROM region reserved for the link (the shim must place nothing there; vasm refuses
-overlapping sections): XSP_JT $7C00 (128 B; its last two bytes are IO_CONST_SET/CLR),
-PCREL_STUBS $7C80-$7EFF, GHOOK_JT $7F00-$7FFF (all abs.w reachable).
+overlapping sections): XSP_JT $7C00 (256 B: 42 slots of 6 bytes to $7CFB; its last two bytes are
+IO_CONST_SET/CLR, v1.10 Plan 3 Task 1), PCREL_STUBS $7D00-$7EFF, GHOOK_JT $7F00-$7FFF (all abs.w
+reachable).
 
 Writes to --out:
   game.bin      GAME_ROM .. rom_end: text, ROM objects, SHIM_DEAD (the 6-byte game-hook sites hold
                 `jsr $0.l` here: game.asm assembles the real jsr, p1.bin has the real bytes)
-  stubs.bin     the PC-relative stubs (at PCREL_STUBS)
-  ramimage.bin  RAM_LO .. RAM_LO + ram_used (RAMIMAGE_SIZE bytes, copied to RAMIMAGE_DEST)
+  stubs.bin     the PC-relative stubs (at PCREL_STUBS), then the build's (BUILD_STUBS)
+  ramimage.bin  the RAM image RAM_LO .. RAM_LO + ram_used (RAMIMAGE_SIZE bytes) as runs (ram_runs:
+                count.w, then dest.l, size.l per run, then the runs' bytes, each even; zero
+                spans of RAM_RUN_GAP bytes or more left out): the shim clears RAMIMAGE_SIZE bytes
+                at RAMIMAGE_DEST, then copies each run
   stack.bin     the stack image (copied to GAME_SP)
   iosh.bin      the I/O shadow's starting bytes (the folded registers' values at the resume
                 point, snapshot io_final; 0 where never written), copied to IO_SHADOW at boot
   romfiles.bin  the ROM file table the shim's DOS _OPEN/_READ serve: the files the game opens
                 after the resume point (name strings referenced by code reachable from it)
-  bgtext.bin    preinit's bgtext.bin (BG text page 1 as the game-start loader reads it back
-                through IOCS _BGTEXTGT), at BGTEXT for the shim
+  bgtext.bin    preinit's bgtext.bin when there is one (BG text page 1 as v0.10's game-start
+                loader reads it back through IOCS _BGTEXTGT), at BGTEXT for the shim
   game.inc      equates: GAME_ROM, GAME_RESUME, GAME_SP, GAME_SR, GAME_REGS (15 longs d0-d7/a0-a6
-                in ROM, for movem.l), GAME_STACK_IMAGE/SIZE, RAMIMAGE_*, GAME_PSP, XSP_<name>
-                (entry in game ROM), XSPJT_<name>, XSPI_<call>_<arg> (XSP state the start-up
-                set, pointers mapped), GAME_<name>/SHIMJT_<name> and GV_<name> (SHIM_ENTRIES,
-                SHIM_VARS), HOOK_<label>_<n>/HOOKJT_<label> (TITLE_HOOKS),
+                in ROM, for movem.l), GAME_STACK_IMAGE/SIZE, RAMIMAGE_*, GAME_PSP, GRP_<name>,
+                GAME_<name> (BUILD_STUBS: GAME_DEBRIS_STUB),
+                XSP_<name> (entry in game ROM), XSPJT_<name>, XSPI_<call>_<arg> (XSP state the
+                start-up set, pointers mapped), GAME_<name>/SHIMJT_<name> and GV_<name>
+                (SHIM_ENTRIES, SHIM_VARS), HOOK_<label>_<n>/HOOKJT_<label> (TITLE_HOOKS),
                 GHOOK_<label>_<n>/GHOOKJT_<label> (GAME_HOOKS), IO_SHADOW (+ IOSH_<addr> per
-                folded address, IOSH_IMAGE/_SIZE), ROMFILES/_COUNT, the reserved regions, and the
-                sound values that need the layout (Plan 4): SND_CUE_TABLE (the cue table in
-                P-ROM) and SND_TUNE_PTR_<t> (the tune table's relocated data pointer of tune index
-                t, the a0 MCDRV fn $01 receives); the tables' original addresses and the tunes are
-                tools/mksound.py's (the rest of the sound numbers: build/snd/sound68k.inc)
+                folded address, IOSH_IMAGE/_SIZE), ROMFILES/_COUNT, the reserved regions, and, with
+                the group sound on, the sound values that need the layout (Plan 4): SND_CUE_TABLE
+                (the cue table in P-ROM), SND_TUNE_PTR_<t> (the tune table's relocated data
+                pointer of tune index t, the a0 MCDRV fn $01 receives; SOUND) and SND_TUNE_PTRS
+                (their count)
   game.asm      the cart include placing all of it: org/incbin per piece, the XSP jump table,
                 GAME_REGS. Include it after the shim's code (with -Ibuild/link).
   patches.json  every patched word, the fold map, the stubs, the RAM image table, counts
 After game.bin the link data follows (LINKDATA = rom_end): GAME_REGS, the stack image, the RAM
-image, the I/O shadow image, the ROM file table, the BG text page; all of it must end at or below
-$100000.
+image's runs, the I/O shadow image, the ROM file table, the BG text page (if any); all of it must
+end at or below $100000.
 """
 import argparse
 import hashlib
@@ -150,384 +222,874 @@ import capstone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import layout  # noqa: E402
-import mksound  # noqa: E402
+import shim_equates  # noqa: E402
+import v110  # noqa: E402
 
 GAME_ROM = layout.GAME_ROM
 P1_END = 0x100000
 RAM_LO = layout.RAM_LO
 STACK_TOP = layout.STACK_TOP
 IO_LO, IO_HI = 0xE00000, 0xF00000
-IO_SHADOW = 0x10B800
-IO_SHADOW_SIZE = 0x1000
-IO_CLUSTER_GAP = 0x100
+# The I/O shadow: its block in the shim's map (src/shim/shim.inc SHIM_IOSH, IOSH_SIZE: 256 bytes
+# since the v1.10 port's Plan 1 Task 2; v1.10's clusters take 92 at IO_CLUSTER_GAP $18; 4 KB at
+# $10B800 before)
+_SHIM = shim_equates.read(shim_equates.SHIM_INC)
+IO_SHADOW = _SHIM["SHIM_IOSH"]
+IO_SHADOW_SIZE = _SHIM["IOSH_SIZE"]
+# Addresses less than this apart share a cluster. v1.10's game and library operands: $100 needs
+# 1,048 bytes of shadow, $20 452, $13-$1E 92 (the CRTC block $E80000-$E8002C whole: the set-up's
+# register base, lea $E80000 at $2FA64; the palette's registers $20 apart each a cluster of its
+# own), $10-$12 74 but the CRTC block split in two ($E80000, $E80014-$E8002C)
+IO_CLUSTER_GAP = 0x18
 XSP_JT = 0x7C00
-XSP_JT_SIZE = 0x80
-PCREL_STUBS = 0x7C80
+XSP_JT_SIZE = 0x100          # 42 slots ($7C00-$7CFB): 19 XSP entries, the shim entries, the title
+                             # hooks' labels (v1.10 Plan 3 Task 1; 21 slots in 128 bytes before)
+XSP_JT_SLOTS = (XSP_JT_SIZE - 2) // 6
+PCREL_STUBS = XSP_JT + XSP_JT_SIZE
 GHOOK_JT = 0x7F00            # the game hooks' jump table (GAME_HOOKS), to $7FFF
 GHOOK_MAX = (0x8000 - GHOOK_JT) // 6
 PCREL_STUBS_SIZE = GHOOK_JT - PCREL_STUBS
-XSP_TEXT_END = layout.XSP_TEXT_END   # XSP's code and text variables: dead on the Neo Geo
-JMP_L, JSR_W, JSR_L, NOP, RTS, ILLEGAL = 0x4EF9, 0x4EB8, 0x4EB9, 0x4E71, 0x4E75, 0x4AFC
+XSP_TEXT = v110.XSP_TEXT     # XSP's code and text variables [lo, hi): dead on the Neo Geo
+XSP_TEXT_END = XSP_TEXT[1]
+RAM_RUN_GAP = 32             # zero spans this long or longer are left out of the RAM image's runs
+JMP_L, JMP_W, JSR_W, JSR_L, NOP, RTS, ILLEGAL = 0x4EF9, 0x4EF8, 0x4EB8, 0x4EB9, 0x4E71, 0x4E75, \
+    0x4AFC
 # Two constant bytes link.py places at the end of the XSP jump table's reserved area (low
 # P-ROM): I/O polls whose wait means nothing on the Neo Geo read one of them and end at once.
-IO_CONST_SET = 0x7C7E       # $FF: every bit set
-IO_CONST_CLR = 0x7C7F       # $00: every bit clear
+# game.inc gives them to the shim (IO_CONST_SET / IO_CONST_CLR) and game.asm places them.
+IO_CONST_SET = XSP_JT + XSP_JT_SIZE - 2     # $7CFE: $FF, every bit set
+IO_CONST_CLR = XSP_JT + XSP_JT_SIZE - 1     # $7CFF: $00, every bit clear
 
-# Register-based I/O reads the game depends on after the resume point (Task 5, docs/notes/
-# shim.md): the io_ptr immediate at the site becomes the shadow address of the same register.
+# Register-based I/O reads the game depends on after the resume point: at -> why; the io_ptr
+# immediate at the site becomes the shadow address of the same register (v1.10 Plan 2 Task 5:
+# docs/notes/v110-boot.md "I/O reads").
 IO_PTR_SHADOW = {
-    0x1958: "CRTC set-up $1944: lea $E80000,a1; R20 is read back at $1962 (cmp.b $29(a1),d0) "
-            "to pick the order of the CRTC writes; with the base in the shadow the read sees "
-            "what _CRTMOD and the game wrote (the writes through a1 land there too)",
+    0x2FA64: "the CRTC set-up $2FA5C (CONFIGURE's SCREEN through $4676): lea $E80000,a1; R20 read "
+             "back at $2FA6E picks the write order; its writes through a1 land in the same cluster",
 }
-# Absolute I/O operands sent to a constant byte in low P-ROM instead of the shadow.
+# Absolute I/O operands sent to a constant byte in low P-ROM (IO_CONST_SET / IO_CONST_CLR) instead
+# of the shadow: polls whose wait means nothing on the Neo Geo end at once (at -> constant). v1.10
+# Plan 2 Task 5: the CRTC set-up's H-sync wait (MFP GPIP bit 7, 7 pulses with interrupts masked at
+# level 7, $2FAAC): no interrupt can move a shadow bit there, and the shadow's bit 7 stays 1
+# (GPIP_IDLE), so the wait-while-1 loop would never end. Its wait only times X68000 CRTC writes.
 IO_REDIRECT = {
-    0x19A6: IO_CONST_SET,   # btst #7,GPIP; beq: wait for H-sync high -> bit 7 set: no wait
-    0x19B0: IO_CONST_CLR,   # btst #7,GPIP; bne: wait for H-sync low  -> bit 7 clear: no wait
+    0x2FAB2: IO_CONST_SET,       # btst #7,$E88001; beq: wait while H-sync is 0 -> reads $FF
+    0x2FABC: IO_CONST_CLR,       # btst #7,$E88001; bne: wait while H-sync is 1 -> reads $00
 }
-IO_REDIRECT_WHY = ("MFP GPIP bit 7 (H-sync) polled 7 times with interrupts masked at level 7 "
-                   "($19A0) in the CRTC set-up $1944, so the X68000 CRTC registers change during "
-                   "an H-blank: no interrupt can drive a RAM shadow there and the Neo Geo has no "
-                   "readable H-sync bit (LSPC's line counter low byte is not mapped for byte "
-                   "reads); the waits time hardware the Neo Geo does not have: each reads a "
-                   "constant that ends it at once")
 # A piece of a table's new bytes copied from the user's program: the `n` bytes of the text at
 # base-0 `at` (split_ours makes them: runs of 3 bytes or more the original has).
 Orig = namedtuple("Orig", "at n")
-# Game code that reaches X68000 I/O through a register after the resume point (Plan 3 Task 5): the
-# game-start background builder $6512 and the BG page writer $3536 it calls -- every site
-# tests/neo/tripwire.lua finds over a whole game (docs/notes/shim.md "Background"). The Neo Geo
-# draws the two graphic pages from C-ROM (build/gfx), so what the builder drew is not needed; the
-# game's RAM after it is the original's (the lock-step). at -> (new, why): new a hex string, or a
-# tuple of hex strings and Orig pieces (the runs the original has, copied from the user's text);
-# the site's size is the new bytes' length, the bytes there checked by TABLE_SHA1["io_code"].
-IO_CODE = {
-    0x36C2: ((Orig(0x751A, 4), "4e71"),
-             "$3536 BG page write move.w (a0,d1.l),(a1,d0.l) (a1: $EBC000/$EBE000, BG data RAM; "
-             "the row-major path, not taken by the builder's calls) -> move.w (a0,d1.l),d2; nop: "
-             "the cell is read, nothing is written (d2 is dead there: set again before any read)"),
-    0x37E4: ((Orig(0x751A, 4), "4e71"),
-             "$3536 BG page write move.w (a0,d1.l),(a1,d0.l) (a1: BG data RAM $EBE000, page 1 "
-             "the builder reads back through _BGTEXTGT -- the shim serves that from bgtext.bin) "
-             "-> move.w (a0,d1.l),d2; nop (d2 dead: move.w a5,d2 follows)"),
-    0x6578: ("5488",
-             "$6512 BG_PCG.SP upload move.w (a0)+,(a1)+ (a1: PCG RAM $EB8000, 8 x 1 KB; only the "
-             "pixel loop read it back) -> addq.l #2,a0 (a1 is reloaded per piece and dead after)"),
-    0x6764: ((Orig(0x40C2, 3), "3e"),
-             "$6512 pixel loop $6764-$6AA0 (4,096 _BGTEXTGT reads, the PCG reads $6808/$68B2/"
-             "$695A/$6A04, 262,144 graphic VRAM writes from $C00000: BIOS ROM on the Neo Geo) "
-             "-> bra.w $6AA4, the builder's tail (_SUPER back, registers restored, rts): the "
-             "loop's other effects are its stack frame's locals and scratch registers"),
-}
-# Game code that draws the original's placeholder text on the title (presentation
-# plan Task 1): the call at $2A94 (`jsr (a3)`, a3 = the string printer $33E8, called with the three
-# pushed arguments x 9, y 10, the string at $29C0) becomes a nop. Same checks as IO_CODE, but a
-# table of its own: these are not I/O (test_builder_off_io pins IO_CODE to the I/O sites). The
-# pushes stay and $2AB2 still pops all 36 bytes of the three calls, so the stack is balanced; the
-# printer saves and restores d3-d5/a3 and only clobbers d0-d2/a0-a1, which the code after the call
-# sets again before reading them; its other effect, GV_TEXT_SUPER ($193A), is stored again by the
-# next print (START). Lock-step: no game state changes (docs/notes/presentation-recon.md 3.2).
-# at -> (new, why), as IO_CODE.
-# Plan 5 Task 3 (the cabinet's title, docs/notes/plan5-recon.md section 3) adds, in the same way:
-# the menu's 4th item "exit" (the user's request) is not printed and the cursor stops at CONFIG,
-# so the exit case ($2C56 -> main's $3F5C, _EXIT2) is never reached; the copyright line and
-# the version row move up from field rows 27 / 29 (fix rows 27 / 29 with the title lift: the
-# bombs' row and the screen's last 8 lines, which a CRT may crop) to rows 23 / 24 (fix rows 25 /
-# 26 at the title's view 0; row 29 then holds no text, so the lift stays off), their order kept;
-# since the WAVES plan's two rows apart (2026-11-01) rows 25 / 26 (fix rows 27 / 28: the bombs'
-# rows, which the title does not show, inside the CRT-safe lines), under CONFIG's 23.
-# The title's code is not compared by the lock-step (it compares from the play loop's entry), but
-# the menu it returns from is: make lockstep proves it again.
+# BUILD_CODE's (and BUILD_STUBS') other pieces, 4 bytes each, resolved at link time: Addr(orig) the
+# Neo Geo address of original offset `orig` (its object in ROM or RAM); Sym(name) the address of a
+# link-made stub (BUILD_STUBS[name], GAME_<name> in game.inc)
+Addr = namedtuple("Addr", "orig")
+Sym = namedtuple("Sym", "name")
+# Game code that reaches X68000 I/O through a register after the resume point: at -> (new, why):
+# new a hex string, or a tuple of hex strings and Orig pieces (the runs the original has, copied
+# from the user's text); the site's size is the new bytes' length, the bytes there checked by
+# TABLE_SHA1["io_code"]. v0.10's sites (its game-start background builder) are gone. v1.10 Plan 2
+# Task 5 adds none (docs/notes/v110-boot.md "I/O reads"): v1.10's graphic VRAM writers ($301F6 and
+# $303A2, bases at $30208 / $303B4, the play loop's background tiles) only ever draw pages 0 and 1
+# ($C00000-$CFFFFF: the Neo Geo's BIOS ROM, the writes lost), never $D00000-$DFFFFF, and the
+# lock-step reads no graphic VRAM.
+IO_CODE = {}
+# The title's own code edits (v1.10 Plan 5 Task 2, group title; docs/notes/v110-cabinet.md "The hook
+# plan", v110.CABINET_SITES): at -> (new, why), new a hex string or a tuple of hex strings and Orig
+# pieces (the runs the original has, copied from the user's text); the same checks as IO_CODE
+# (whole instructions; the site's bytes checked by TABLE_SHA1["title_code"]; no relocation word under
+# it), a table of its own because it is not I/O. The title loses exit (the spec, 2026-12-02): the
+# cursor wraps over four items, START to CREDITS, so item 4 ($302C: main's BUILD_CODE $3F48 back to
+# the menu) is never chosen, and src/shim/title.asm prints the menu's first four lines alone (its
+# hook on the menu's print, TITLE_HOOKS below). v0.10's title, CONFIG and KAKUSI entries ($2A94-$2F56)
+# are gone (the pre-flight's F1: they lie inside v1.10's kakushi and title code); Tasks 3 and 4 add
+# CONFIGURE's and kakushi's with groups autofire and kakushi. The title's code is not compared by the
+# lock-step (it compares from the play loop's entry), but the menu it returns from is: make lockstep
+# proves it again.
 TITLE_CODE = {
-    0x2A94: ("4e71",
-             "title: jsr (a3) -> nop; the $33E8 call printing the placeholder text at (9, 10); its "
-             "three pushed arguments are still popped at $2AB2, the stack stays balanced"),
-    0x2AD0: ("4e71",
-             "title: jsr (a3) -> nop; the $33E8 call printing \"exit\" at (12, 23), the menu's 4th "
-             "item (Plan 5 Task 3: the user removed it); its pushes are still popped at $2AE0"),
-    0x2AD8: ("0019",
-             "title: pea $1B.w -> pea $19.w, the copyright line's row: field (4, 25), fix row 27 "
-             "(was 27, lifted: the bombs' row, which the title does not show), two rows under "
-             "CONFIG (23), where exit was"),
-    0x2AEA: ("001a",
-             "title: pea $1D.w -> pea $1A.w, the version's row: field (9, 26), fix row 28 "
-             "(was 29: the screen's last 8 lines); no title text is left on row 29 (no lift)"),
-    # WAVES plan Task 1: the original's four items again (its down limit $2B80, cmp.w #2,d4, as
-    # it is: Down stops at item 3), renumbered 0 START, 1 WAVES, 2 CONTINUE, 3 CONFIG and two rows
-    # apart as the original's (field rows 17, 19, 21, 23: the user's "two rows apart" of
-    # 2026-11-01, after a "tighter menu" one row apart). The cursor's row is the original's
-    # 17 + 2 item; CONTINUE's and CONFIG's prints two rows down; WAVES is printed by the shim
-    # (title.asm Title_Draw, row 19). The dispatch table's entries for items 1-3 are START's,
-    # CONTINUE's and CONFIG's offsets: WAVES leaves as START does (its sound, the clear) and
-    # returns its item, 1, to main, which plays with the stage untouched (any item but 0 and 3:
-    # $3F3E-$3F60), as for CONTINUE (now 2); exit's entry ($2C56) is never read, so main's
-    # _EXIT2 ($3F62) is never reached.
-    0x2AAA: ("0015",
-             "title: pea $13.w -> pea $15.w, CONTINUE's row: field (12, 21), item 2 two rows under "
-             "WAVES (19)"),
-    0x2ABC: ("0017",
-             "title: pea $15.w -> pea $17.w, CONFIG's row: field (12, 23), item 3 two rows under "
-             "CONTINUE (21), where exit was"),
-    0x2BE0: ((Orig(0x2BDE, 6),),
-             "title: the choice's table, items 1-3 -> START's ($2BE6), CONTINUE's ($2BFC) and "
-             "CONFIG's ($2C2A) paths (was CONTINUE, CONFIG, exit): item 1 is WAVES"),
-    # Plan 5 Task 5 (docs/notes/plan5-recon.md sections 4-5): the title's menus. KAKUSI's gate on
-    # the CONFIG item ($2C2A-$2C52) tests _BITSNS group $A bit 3 (the X68000's key $53), then the
-    # debug flag $221F0; only the second test goes, so the shim's _BITSNS (iocs.asm: bit 3 while
-    # A+B+C+D are held) alone opens KAKUSI, and $221F0 (ROM, 0) keeps every other debug gate shut.
-    0x2C46: ("4e71",
-             "title, CONFIG item: beq.b $2C50 -> nop: the KAKUSI gate's debug-flag test ($221F0, "
-             "ROM 0: tst.w at $2C40 still reads it) no longer sends to CONFIG; the code's key bit "
-             "($2C3E: _BITSNS group $A bit 3, A+B+C+D held) alone chooses KAKUSI"),
-    # CONFIG's SCREEN item (the original's 1; 0 since the 2026-10-28 renumbering below) is AUTO
-    # FIRE (the shim's Config_Hook: TITLE_HOOKS below): its "0x" and its value print nothing (the
-    # hook draws ON / OFF), and its handler ends after the hook.
-    0x2D6E: ("4e71",
-             "CONFIG: jsr (a4) -> nop: item 1's \"0x\" (18, 19), SCREEN's, not printed (AUTO FIRE's "
-             "value is ON / OFF: Config_Hook); the pushes are still popped at $2D7E"),
-    0x2DBA: ("4e71",
-             "CONFIG: jsr (a3) -> nop: item 1's value (SCREEN's $17510 in hex) not printed; the "
-             "pushes ($2DA6's now Config_Hook's) are still popped at $2DBC"),
-    0x2F56: ((Orig(0x2FA2, 3), "fc"),
-             "CONFIG: item 1's handler (SCREEN's, $2F52 now Config_Hook's jsr): bne.b and the next "
-             "opcode -> bra.w $2D54, the loop; the rest ($2F5A-$2FA5: SCREEN 0-2 and its CRTC "
-             "set-up $4A9C) is dead, so $17510 is never written"),
-    # CONFIG without XSP MODE (the 2026-10-28 request; the port stays in MODE 2, the start-up's,
-    # which every lock-step, timing, demo and framecheck baseline runs in): item 0's three prints
-    # are nops (its pushes are still popped, at $2D06, $2D7E and $2DBC), and the items are numbered
-    # one down so that the loop's d5 = 0 at the start ($2CC8, now $2CC4) and Up's stop at 0 ($2E78
-    # tst.w d5; ble.b) are AUTO FIRE's: the dispatch reads its table ($2EF8, offsets from $2EF8)
-    # one word on, Down stops at item 4 (exit) and the range check at 4. The XSP MODE handler
-    # ($2F04-$2F4E: $221F4 1-3 and the xsp_mode2 call) is never reached, so $221F4 stays the
-    # start-up's 2 (the cursor's rows: CONFIG_ROWS below, 17 + 2 n -> 15 + 2 n for the new n).
-    0x2CC4: (("7a00", Orig(0x6764, 3), "01"),
-             "CONFIG: clr.w d6; movea.w d6,a5; move.w a5,d5 -> moveq #0,d5; movea.w #1,a5: the "
-             "cursor on item 0 as before, the triggers' last value (a5, d7 at the first pass) "
-             "held, so the A that chose CONFIG, still held at the loop's first pass, is not a "
-             "press there (the original's first pass gave it to XSP MODE, whose handler, with d4 "
-             "1, fell through to xsp_mode2($221F4) at $2F3E-$2F46, the mode applied again "
-             "unchanged; it would toggle AUTO FIRE, now item 0). d6 (the stick's last) is the "
-             "title's: at most the first pass's stick goes unread"),
-    0x2CF6: ("4e71",
-             "CONFIG: jsr (a3) -> nop: XSP MODE's label (9, 17) not printed (the 2026-10-28 "
-             "request: no XSP MODE item); its pushes are still popped at $2D06"),
-    0x2D60: ("4e71",
-             "CONFIG loop: jsr (a4) -> nop: XSP MODE's \"0x\" (18, 17) not printed; the pushes are "
-             "still popped at $2D7E"),
-    0x2DA4: ("4e71",
-             "CONFIG loop: jsr (a3) -> nop: XSP MODE's value ($221F4 in hex, (20, 17)) not printed; "
-             "the pushes are still popped at $2DBC"),
-    0x2E90: ((Orig(0x2E90, 3), "03"),
-             "CONFIG: cmp.w #4,d5 -> #3 (the cursor's down limit; bgt.b over the move follows): "
-             "Down moves it from items 0-3 only, so it stops at exit, now item 4"),
-    0x2EE6: ("7204",
-             "CONFIG: moveq #5,d1 -> #4: the dispatch's range check (cmp.l d1,d0; bhi.w $2D54) "
-             "ends at exit, now item 4 (d5 never passes it: the down limit)"),
-    0x2EF0: ((Orig(0x2BD6, 3), "08"),
-             "CONFIG: move.w $2EF8(pc,d0.l),d1 -> $2EFA(pc,d0.l): item n takes the table's entry "
-             "n + 1 (jmp $2EF8(pc,d1.w) follows, the offsets still from $2EF8): 0 AUTO FIRE "
-             "($2F52), 1 PCM PLAY, 2 BGM PLAY, 3 SHOT/BOMB, 4 exit; entry 0, XSP MODE's ($2F04: "
-             "$221F4 and xsp_mode2), is never read"),
+    0x2F08: ((Orig(0x2F08, 3), "03"),
+             "title: cmp.w #4,d5 -> #3 (the cursor's Down wrap; ble.b over the clr.w d5 follows): Down "
+             "from CREDITS (3) wraps to START, so exit (4) is never the cursor's item"),
+    0x2F40: ("7a03",
+             "title: moveq #4,d5 -> #3 (the cursor's Up wrap, from START): Up wraps to CREDITS, not "
+             "exit"),
 }
-# CONFIG's rows (Plan 5 Task 5, plan5-recon.md section 4 option (a), the user's "move CONFIG's
-# exit up"; the 2026-10-28 request): CONFIG prints at the title's fixed view 0 with no lift (no
-# text on row 29), field row y on fix row y + 2, so the original's "exit" on row 27 sat on fix row
-# 29, the screen's last 8 lines. Plan 5 moved every row two up (exit on fix row 27, the bombs' top
-# row); without XSP MODE (row 17) the header stays two up (row 8) and the lines below it close the
-# gap, four up: AUTO FIRE 15, PCM PLAY 17, BGM PLAY 19, SHOT/BOMB 21, exit 23 (fix row 25, off the
-# bombs' rows 27-28 and the last 8 lines), every line's order kept, nothing on field rows 24-29.
-# The row word of each print's `pea $yy.w` (of the cursor's `pea $11(a1)`: row 17 + 2 n, the
-# original's item 0 on 17; now item 0 is AUTO FIRE, on 15) -> (the original's row, the port's,
-# what it places). The prints of XSP MODE's label, "0x" and value and of SCREEN's "0x" and value
-# are nops (above): their rows stay.
-CONFIG_ROWS = {
-    0x2CDC: (10, 8, "CONFIG's header (x 6)"),
-    0x2CFE: (19, 15, "AUTO FIRE's label (x 9; SCREEN's in the original)"),
-    0x2D10: (21, 17, "PCM PLAY's label (x 9)"),
-    0x2D1E: (23, 19, "BGM PLAY's label (x 9)"),
-    0x2D2C: (27, 23, "\"exit\" (x 9)"),
-    0x2D3E: (17, 15, "the cursor's first draw (x 8, item 0: XSP MODE's row, now AUTO FIRE's)"),
-    0x2D76: (21, 17, "PCM PLAY's \"0x\" (x 18)"),
-    0x2D88: (23, 19, "BGM PLAY's \"0x\" (x 18)"),
-    0x2DCE: (21, 17, "PCM PLAY's value (x 20)"),
-    0x2DE4: (23, 19, "BGM PLAY's value (x 20)"),
-    0x2DFE: (25, 21, "the shot/bomb keys' line (x 9)"),
-    0x2E0E: (25, 21, "the shot/bomb keys' line (x 9, the swap on)"),
-    0x2E62: (17, 15, "the cursor's erase (x 8, row 17 + 2 n -> 15 + 2 n: pea $11(a1))"),
-    0x2EB2: (17, 15, "the cursor's draw (x 8, row 17 + 2 n -> 15 + 2 n: pea $11(a1))"),
+# CONFIGURE (v1.10 Plan 5 Task 3, group autofire; docs/notes/v110-cabinet.md "The hook plan",
+# src/shim/config.asm): the original's thirteen lines less SCREEN, XSP MODE, the XSP and the
+# stick rotation options and the SELECT option, AUTO FIRE (ours) in SCREEN's place, the rest closed up in the
+# original's order (config_port_rows). The menu is renumbered, not skipped: the cursor's three
+# limits at 8 (eight items and exit) and the dispatch's entries 2-8 the kept handlers', so the
+# cursor's d3 is the port's line and its rows, (d3 + 3) x 2, the closed-up rows with no edit; the
+# five's handlers are never reached (entries 9-12 never read). The five's value prints are nops
+# (their pushes stay: the loop pops them), SCREEN's number print too (AUTO FIRE's value is
+# Config_Hook's, TITLE_HOOKS below), and SCREEN's handler's rest a bra back to the loop ($4A0FA never
+# written, the CRTC set-up $4676 never called). The labels are one string printed every pass:
+# Config_Hook prints its kept lines on their port rows (TITLE_HOOKS). The dispatch's entries are a
+# jump table's words (TITLE_DATA: data inside the code, offsets from its base, no relocation).
+CONFIG_DISPATCH = 0x25EE              # the dispatch's 13 words (v110.CABINET config_dispatch)
+_CONFIG_CODE = {
+    0x2422: ("4e71", "CONFIGURE: SCREEN's number print jsr (a6) -> nop (AUTO FIRE's value is "
+             "Config_Hook's, from $240E; the print's pushes stay, popped at $2424)"),
+    0x243C: ("4e71", "CONFIGURE: XSP MODE's value print jsr (a6) -> nop (its line gone)"),
+    0x2456: ("4e71", "CONFIGURE: XSP's rotation option's value print jsr (a3) -> nop (its line gone)"),
+    0x2470: ("4e71", "CONFIGURE: the stick rotation option's value print jsr (a3) -> nop (its line gone)"),
+    0x24AE: ("4e71", "CONFIGURE: the SELECT option's value print jsr (a3) -> nop (its line gone)"),
+    0x2636: ((Orig(0x2702, 3), "ec"), "CONFIGURE: SCREEN's handler's rest, bne.b $2656; addq.w "
+             "#1,d1 -> bra.w $2624 (the loop; Config_Hook at $2632 toggled AUTO FIRE): $4A0FA never "
+             "written, the CRTC set-up $4676 never called"),
+    0x259A: ((Orig(0x259A, 3), "08"), "CONFIGURE: cmp.w #$C,d3 -> #8 (the cursor's Down wrap; "
+             "ble.b over the clr.w d3 follows): eight items and exit, line 8"),
+    0x25D4: ("7608", "CONFIGURE: moveq #$C,d3 -> #8 (the cursor's Up wrap, from line 0: to exit)"),
+    0x25DA: ((Orig(0x25DA, 3), "08"), "CONFIGURE: the dispatch's range check cmp.w #$C,d3 -> #8"),
+    0x25F2: ((Orig(CONFIG_DISPATCH + 2 * 5, 2), Orig(CONFIG_DISPATCH + 2 * 7, 12)),
+             "CONFIGURE: the dispatch's entries 2-8 (data: offsets from $25EE) -> the original's "
+             "5 and 7-12: the swap, MUTE SE, MUTE BGM, SE TEST, MUSIC TEST, the score reset, exit "
+             "(entries 9-12 never read)"),
 }
+TITLE_CODE.update(_CONFIG_CODE)
+# kakushi (v1.10 Plan 5 Task 4, group kakushi; docs/notes/v110-cabinet.md "The hook plan",
+# src/shim/title.asm Title_Gate, Title_KLabels). The gate is the shim's alone: CONFIGURE's entry
+# ($3050-$307E, the title dispatch's entry 2) reads SELECT ($461E: the pad's Up+Down) and the stick
+# ($456E) and opens kakushi ($29B8) on SELECT and the stick's 6, else CONFIGURE ($238C). SELECT's
+# beq is a nop and the stick's test a hook (TITLE_HOOKS $3068: Title_Gate sets Z when the title's
+# pass that chose CONFIGURE saw the v0.10 port's code, C and D held and A and B down within
+# TITLE_KWAIT_PASSES frames of each other); both reads still run, deciding nothing. Where credits are
+# counted the title's item 2 is AUTO FIRE's and the dispatch never takes entry 2. SAVE DEMO.REP goes:
+# the cursor wraps over nine lines (eight items and exit: the two limits at 8), the trigger table's
+# word for line 8 (d7 - 2 = 6) is exit's, so exit is line 8 on SAVE DEMO.REP's row (21) with no row
+# edit (the cursor's row is 5 + 2 d7) and the save's handler ($2D32, its call of the DEMO.REP save
+# $DBA) is never reached; Left / Right on line 8 already do nothing (the table at $2BC0 has the same
+# word for lines 8 and 9). The labels are one string printed once as kakushi opens: Title_KLabels
+# prints it without SAVE DEMO.REP's line, exit's on row 21 (TITLE_HOOKS $29E4). The trigger table's
+# word is data (TITLE_DATA).
+KAKUSHI_TRIGGERS = 0x2D6C             # A's table on lines 2-9, d7 - 2 (v110.CABINET kakushi_trigger_table)
+_KAKUSHI_EDITS = {
+    0x305E: ("4e71", "kakushi gate: beq.b $3076 (SELECT not held: CONFIGURE) -> nop: SELECT decides "
+             "nothing; Title_Hook at $3068 decides (the v0.10 port's code)"),
+    0x2B6E: ((Orig(0x2B6E, 3), "08"), "kakushi: cmp.w #9,d7 -> #8 (the cursor's Down wrap; ble.b over "
+             "the clr.w d7 follows): eight items and exit, line 8 on SAVE DEMO.REP's row"),
+    0x2BD2: ("7e08", "kakushi: moveq #9,d7 -> #8 (the cursor's Up wrap, from line 0: to exit)"),
+    0x2D78: ((Orig(KAKUSHI_TRIGGERS + 2 * 7, 2),),
+             "kakushi: the trigger table's word for line 8 (data: an offset from $2D6C; SAVE DEMO.REP's "
+             "$2D32) -> exit's ($2D96), the word for line 9 (never read: the cursor stops at 8)"),
+}
+TITLE_CODE.update(_KAKUSHI_EDITS)
+# TITLE_CODE's sites that are data, not code: {site: the jump table's base} (each word an offset
+# from the base to a handler's first instruction inside CONFIGURE or kakushi; checked as such, the
+# original's words and the new ones: tests/tools/test_link.py test_config_sites_are_v110,
+# test_kakushi_save_line_gone)
+TITLE_DATA = {0x25F2: CONFIG_DISPATCH, 0x2D78: KAKUSHI_TRIGGERS}
+
+
+def kakushi_port_rows(menu=None):
+    """kakushi's lines on the port: {name: text row}, in the original's order (v110.KAKUSHI_MENU)
+    less SAVE DEMO.REP (kept False), then "exit" on the line after the last kept item (the cursor's
+    row, 5 + 2 d7: SAVE DEMO.REP's)."""
+    menu = v110.KAKUSHI_MENU if menu is None else menu
+    names = [m[0] for m in menu if m[5]]
+    return {n: menu[0][2] + 2 * i for i, n in enumerate(names + ["exit"])}
+
+
+def config_port_rows(menu=None):
+    """CONFIGURE's lines on the port: {name: text row}, in the original's order (v110.CONFIG_MENU)
+    less the lines the port drops (kept False), AUTO FIRE ("autofire") in SCREEN's place, then
+    "exit"; line i on the original's first row + 2 i (the cursor's row, (d3 + 3) x 2)."""
+    menu = v110.CONFIG_MENU if menu is None else menu
+    names = [("autofire" if m[0] == "screen" else m[0]) for m in menu if m[5] or m[0] == "screen"]
+    return {n: menu[0][2] + 2 * i for i, n in enumerate(names + ["exit"])}
+
+
+# CONFIGURE's rows (the row word of a value print's `pea $yy.w`, for each value that moves; the
+# swap's line is its value, printed at the labels' x): {site: (row, port row, what)}, entries of
+# TITLE_CODE too (group autofire). GAME LEVEL's and AUTO FIRE's rows stay (6, 8); the score reset and
+# exit have no value (Config_Hook prints their labels with the others).
+_CONFIG_ROW_SITES = {0x248E: ("swap", "the swap's line"), 0x24C2: ("mute_se", "MUTE SE's value"),
+                     0x24E0: ("mute_bgm", "MUTE BGM's value"), 0x24F6: ("se_test", "SE TEST's value"),
+                     0x250C: ("music_test", "MUSIC TEST's value")}
+CONFIG_ROWS = {at: ({m[0]: m[2] for m in v110.CONFIG_MENU}[name], config_port_rows()[name], what)
+               for at, (name, what) in _CONFIG_ROW_SITES.items()}
 for _at, (_y, _to, _what) in CONFIG_ROWS.items():
     TITLE_CODE[_at] = ("%04x" % _to,
-                       "CONFIG: %s on row %d -> %d (fix row %d -> %d): %d up, out of the screen's "
-                       "last 8 lines and off the bombs' rows" % (_what, _y, _to, _y + 2, _to + 2,
-                                                                 _y - _to))
-del _at, _y, _to, _what
-# The title's hook (Plan 5 Task 3, src/shim/title.asm), one label at several sites (one jump-table
+                       "CONFIGURE: %s on row %d -> %d (the lines below the items that go close up)"
+                       % (_what, _y, _to))
+# The title's hook (v1.10 Plan 5 Task 2, src/shim/title.asm), one label at four sites (one jump-table
 # slot; Title_Hook tells the sites apart by its return address and does the replaced instruction's
 # work itself):
-#   * the loop's pass ($2B10-$2BB8) after its V-blank wait and its two joystick reads, at `lea
-#     $C(a7),a7` (their three arguments popped): Title_Hook pops the 12 bytes itself and may set
-#     the loop's registers (d3-d7: the stick's and the triggers' last and new values, d4 the
-#     cursor);
-#   * the drawing ($2A82-$2B0A, at the title's opening and back from CONFIG): the x argument
-#     pushes of the START, CONTINUE and CONFIG prints (`pea $C.w`) and the cursor's character push
-#     (`pea $5.w`): Title_Hook pushes the same long and, where credits are counted (the MVS without
-#     Free Play), has CONFIG's item printed as AUTO FIRE OFF / ON (the 2026-10-28 request: no CONFIG
-#     there) and, with no credit in, every item printed empty and the cursor as a blank cell -- so
-#     no menu is on the screen at 0 credits, not even for the frames before the loop's first pass.
+#   * the loop's pass ($2E22-$30AA), after its blank wait and its four reads (stick, SELECT, trigger,
+#     START), at `or.w d0,d4; addq.l #8,a7` (START's answer or'ed into the triggers, the last two
+#     reads' arguments popped): Title_Hook does both and may set the loop's registers before the
+#     loop acts on them (d5 the cursor, d3 / a6 the stick now and last, d4 / d6 the triggers now and
+#     last, d7 the idle count): the credits, START, the coin-op menu, the countdown;
+#   * the redraw's menu print (`pea $D.w`, the x of the game's one string): Title_Hook pushes 13,
+#     prints the string's lines on rows 20-26 itself (where credits are counted: none at 0 credits,
+#     its third line AUTO FIRE ON / OFF with credits) and gives the game's printer an empty string;
+#   * the cursor's two draws (`pea $5.w`, its character: the redraw's and the moved cursor's):
+#     Title_Hook pushes 5, or 0 (a blank cell) where credits are counted and none is in.
 # at -> (size, label, why). Only 4-byte instructions with no relocation word under them.
 TITLE_HOOKS = {
-    0x2A9E: (4, "Title_Hook",
-             "title: pea $C.w (START's print, x 12) -> jsr HOOKJT_Title_Hook.w: pushes 12; with no "
-             "credit in, the string pushed before it (START, $29D0) replaced by an empty one"),
-    0x2AAC: (4, "Title_Hook",
-             "title: pea $C.w (CONTINUE's print, x 12) -> jsr HOOKJT_Title_Hook.w: pushes 12; with "
-             "no credit in, the string ($29D6) replaced by an empty one"),
-    0x2ABE: (4, "Title_Hook",
-             "title: pea $C.w (CONFIG's print, x 12, y 21) -> jsr HOOKJT_Title_Hook.w: pushes 12; "
-             "where credits are counted, the string ($29E0) replaced by AUTO FIRE OFF / ON (the "
-             "preserved block's), with no credit in by an empty one"),
-    0x2AF2: (4, "Title_Hook",
-             "title: pea $5.w (the cursor's character) -> jsr HOOKJT_Title_Hook.w: pushes 5; with "
-             "no credit in, 0 (a blank cell): no cursor"),
-    0x2B36: (4, "Title_Hook",
-             "title loop: lea $C(a7),a7 -> jsr HOOKJT_Title_Hook.w (Title_Hook pops the 12 bytes "
-             "of stick(1) / strig(1)'s pushes and $1F92(0)'s): once a pass, after the wait and the "
-             "reads, before the cursor and the choice"),
-    # Plan 5 Task 5 (src/shim/config.asm): CONFIG's item 1, SCREEN, becomes AUTO FIRE (the jump
-    # table's last slot: Config_Hook tells its three sites apart by the return address). The table
-    # is now full (21 of 21 up to IO_CONST_SET): a later title hook must share a label (its sites
-    # told apart by the return address); the game's hooks have their own table (GAME_HOOKS)
-    0x2CF8: (4, "Config_Hook",
-             "CONFIG: pea $2C80(pc) (\"SCREEN\", item 1's label) -> jsr HOOKJT_Config_Hook.w: "
-             "pushes the string \"AUTO FIRE\" instead"),
-    0x2DA6: (4, "Config_Hook",
-             "CONFIG loop: pea $4.w (item 1's value: 4 digits) -> jsr HOOKJT_Config_Hook.w: pushes "
-             "4 and draws AUTO FIRE's value, ON or OFF (its hex print at $2DBA is a nop)"),
-    0x2F52: (4, "Config_Hook",
-             "CONFIG: cmp.w #6,d4 (item 1's handler, the table $2EF8's $5A) -> jsr "
-             "HOOKJT_Config_Hook.w: Right, Left or A (d4 6, 4, 1) toggle AUTO FIRE; bra.w $2D54 "
-             "follows ($2F56)"),
+    0x2EBE: (4, "Title_Hook",
+             "title loop: or.w d0,d4; addq.l #8,a7 -> jsr HOOKJT_Title_Hook.w (Title_Hook ors START's "
+             "answer into the triggers and pops the two reads' arguments): once a pass, after the "
+             "blank wait and the four reads, before the cursor's move and the choice"),
+    0x2E4C: (4, "Title_Hook",
+             "title redraw: pea $D.w (the menu's x) -> jsr HOOKJT_Title_Hook.w: pushes 13, prints the "
+             "game's string's lines on rows 20-26 (exit's row 28 never; the coin-op lines), and "
+             "replaces the string pushed at $2E42 by an empty one"),
+    0x2E56: (4, "Title_Hook",
+             "title redraw: pea $5.w (the cursor's character) -> jsr HOOKJT_Title_Hook.w: pushes 5, or "
+             "0 (a blank cell) where credits are counted and none is in"),
+    0x2F10: (4, "Title_Hook",
+             "title loop: pea $5.w (the moved cursor's character) -> jsr HOOKJT_Title_Hook.w: the "
+             "same"),
+    # CONFIGURE's hook (v1.10 Plan 5 Task 3, group autofire, src/shim/config.asm): one label at three
+    # sites, told apart by the return address
+    0x23E2: (4, "Config_Hook",
+             "CONFIGURE pass: pea $8.w (the labels' x) -> jsr HOOKJT_Config_Hook.w: pushes 8, prints "
+             "the kept lines of the game's string on their port rows (SCREEN's as AUTO FIRE, ours) "
+             "and replaces the string pushed at $23D8 by an empty one"),
+    0x240E: (4, "Config_Hook",
+             "CONFIGURE pass: pea $4.w (SCREEN's digits) -> jsr HOOKJT_Config_Hook.w: pushes 4, draws "
+             "AUTO FIRE's value, OFF / ON (ours; SCREEN's number print at $2422 a nop)"),
+    0x2632: (4, "Config_Hook",
+             "CONFIGURE: SCREEN's handler, cmp.w #6,d0 -> jsr HOOKJT_Config_Hook.w: Right, Left or A "
+             "(d0 6, 4, 1) toggle AUTO FIRE (the preserved block's byte, sealed); bra.w $2624 follows"),
+    # kakushi's (v1.10 Plan 5 Task 4, group kakushi, src/shim/title.asm): Title_Hook's label, told
+    # apart by the return address (one jump-table slot)
+    0x3068: (4, "Title_Hook",
+             "kakushi gate: cmp.w #6,d0 (the stick's 6) -> jsr HOOKJT_Title_Hook.w (Title_Gate): Z set "
+             "when the title's pass that chose CONFIGURE saw the v0.10 port's code; bne.b $3076 "
+             "(CONFIGURE) follows, else bsr $29B8 (kakushi)"),
+    0x29E4: (4, "Title_Hook",
+             "kakushi opening: pea $7.w (the labels' x) -> jsr HOOKJT_Title_Hook.w (Title_KLabels): "
+             "pushes 7, prints the game's string of labels without SAVE DEMO.REP's line, exit's on its "
+             "row 21, and replaces the string pushed at $29DA by an empty one"),
 }
+_KAKUSHI_HOOKS = (0x29E4, 0x3068)
 # The game's hooks (two-player plan Task 1, src/shim/coop.asm; docs/superpowers/specs/
-# 2026-10-28-two-player-design.md): at -> (size, label, why). The 4-byte sites' slots
-# are a table of their own (GHOOK_JT: TITLE_HOOKS's slots end at IO_CONST_SET, full); a 6-byte
-# site calls its label directly. Each label's first instruction tests SHIM_COOP_2P; at 0 (until
-# P2 first joins a game) it does the replaced work alone and writes no game RAM (Coop_Over, once a
-# game, also closes the joins: the shim's own RAM; Task 6).
+# 2026-10-28-two-player-design.md; v1.10's sites since the v1.10 co-op plan's Task 2: tools/v110.py
+# COOP["sites"], docs/notes/v110-coop.md): at -> (size, label, why). The 4-byte sites' slots are a
+# table of their own (GHOOK_JT: TITLE_HOOKS's slots end at IO_CONST_SET); a 6-byte site calls its
+# label directly. Coop_Tail, Coop_ShipSlot, Coop_Hit, Coop_Item and Coop_Names first test
+# SHIM_COOP_2P (Coop_Pass with SHIM_COOP_NEW, one word); at 0 (until P2 first joins a game) each
+# does the replaced work alone and writes no game RAM. Coop_Over (the game over, once a game: the
+# joins' last look) and Coop_Final (the ending's start, once a game: the joins closed) do not test
+# it: they run with one player too and write shim RAM alone (and the replaced instruction's own
+# work).
+_COOP_SITES = v110.COOP["sites"]
 GAME_HOOKS = {
-    # WAVES (the WAVES plan, src/shim/waves.asm): the stage dispatcher's switch on the stage
-    0x4A1A: (6, "Waves_Dispatch",
-             "the stage dispatcher ($4976's tail): move.w $221FA.l,d0 (the stage, switched on) -> "
-             "jsr (Waves_Dispatch).l; no run: move.w GV_STAGE,d0, rts; a run: the WAVES step, "
-             "then on to the dispatcher's epilogue ($4A58): no stage script, the stage untouched"),
-    0x426A: (6, "Coop_Pass",
-             "play loop: jsr $6CEC.l (the ship: its move, its death and the game over), the first "
-             "of its three calls -> jsr (Coop_Pass).l; 1P: jsr $6CEC, jsr $70A0, jmp $45AE (the "
-             "three calls; $45AE's rts returns to $4270: GAME_CODE's bra.s to $427C)"),
-    0x7470: (6, "Coop_Tail",
-             "$70A0's tail: move.w $2B8AC.l,d0 (the bomb timer; beq.w $757C follows) -> jsr "
-             "(Coop_Tail).l; 1P: move.w GV_BOMB,d0, rts (N, Z for the beq)"),
-    0x6EFA: (4, "Coop_ShipSlot",
-             "$6CEC: pea $1F.w (the ship's sprite call's first argument) -> jsr "
-             "GHOOKJT_Coop_ShipSlot.w; 1P: the same long pushed under the return address (CCR "
-             "dead: move.l a1,-(a7) at $6F0C sets it before a test)"),
-    0x765E: (4, "Coop_Hit",
-             "hit test: cmp.w #$1F,d3 (bne.b $76B8 follows) -> jsr GHOOKJT_Coop_Hit.w; 1P: the "
-             "cmp, rts (its CCR for the bne)"),
-    0x441E: (6, "Coop_Over",
-             "the play loop's game over ($4414 found the flag set; once a game): move.l $22200.l,d0 "
-             "(the score) -> jsr (Coop_Over).l; 1P: the last look at the join requests (a P2 START "
-             "accepted in the last step joins P2, the loop goes on at $40C6; none: the joins "
-             "closed), then the move, rts"),
+    _COOP_SITES["pass"][0]: (6, "Coop_Pass",
+             "play loop: jsr $5E50.l (the ship: its move, its death and the game over), the first "
+             "of its three calls -> jsr (Coop_Pass).l; 1P: jsr $5E50, jsr $6470 (the fire "
+             "routine), clr.w $4A0C0, jmp $4094 (the objects' loop); its rts returns to $3D16: "
+             "GAME_CODE's bra.s to $3D28"),
+    _COOP_SITES["tail"][0]: (6, "Coop_Tail",
+             "the fire routine's tail: move.w $59390.l,d5 (the bomb timer; bne.w $6A16 follows) -> "
+             "jsr (Coop_Tail).l; 1P: move.w GV_BOMB_TIMER,d5, rts (N, Z for the bne)"),
+    _COOP_SITES["ship_slot"][0]: (4, "Coop_ShipSlot",
+             "the ship's box: moveq #3,d3; moveq #$1F,d4 (its half size and slot, before jsr "
+             "$2F580.l, set_box) -> jsr GHOOKJT_Coop_ShipSlot.w; 1P: the two moveqs, rts (CCR "
+             "dead: set_box's first instruction sets it)"),
+    _COOP_SITES["hit"][0]: (4, "Coop_Hit",
+             "hit routine: cmp.w #$1D,d3 (its shots' test; bhi.b $6D72 follows) -> jsr "
+             "GHOOKJT_Coop_Hit.w; 1P: the cmp, rts (its CCR for the bhi)"),
+    _COOP_SITES["over"][0]: (6, "Coop_Over",
+             "the play loop's game over (its top found game_over set; once a game): move.l "
+             "$4A0AA.l,d0 (score_add, flushed) -> jsr (Coop_Over).l: the joins' last look (a "
+             "START accepted in that step joins: P1 out, P2 in, the loop goes on at $3B20), else "
+             "the joins closed, the prompt's cells blanked, the move, rts"),
+    _COOP_SITES["item"][0]: (6, "Coop_Item",
+             "the item spawner's 1UP choice (the co-op plan's Task 6, ruling 3): move.w $4A0B2.l,d0 "
+             "(the extends due; beq.b $170AA follows, then the shield's test) -> jsr (Coop_Item).l; "
+             "1P, and P1 in with an extend due: the move, rts (its CCR for the beq); P1 out, or "
+             "none of P1's due with P2 in (the user's ruling of 2026-12-17): P2's extends and "
+             "shield"),
+    _COOP_SITES["ending"][0]: (4, "Coop_Final",
+             "the ending's start (loop 2's stage 7: `move.w #$300,$59328.l` at $DE28 before it, the "
+             "co-op plan's Task 7 fix round 1): bra.w $CCBC -> jsr GHOOKJT_Coop_Final.w; one and two "
+             "players: the joins closed (shim RAM only), then jmp $CCBC (its return dropped)"),
+    _COOP_SITES["names_over"][0]: (6, "Coop_Names",
+             "the game over's name entry (the co-op plan's Task 11): jsr $132C.l (the ranking: the "
+             "score and the stage pushed) -> jsr (Coop_Names).l; 1P: jmp $132C (its rts the site's); "
+             "two players: P1's entry, then P2's on P2's pad, each when its score ranks"),
+    _COOP_SITES["names_ending"][0]: (6, "Coop_Names",
+             "the ending's name entry (the stage -1): jsr $132C.l -> jsr (Coop_Names).l, as the game "
+             "over's"),
 }
 # The game's code edits that go with them (two-player plan ruling R5): at -> (new, why), as
 # IO_CODE.
-# The play loop's other two calls ($70A0, $45AE) are Coop_Pass's now (one hook, one test a step):
-# their 12 bytes become a bra.s over them, the rest dead (nops); their relocation words ($4272,
-# $4278) are superseded.
+# The play loop's other calls (the fire routine $6470, $4A0C0's clear, the objects' loop $4094) are
+# Coop_Pass's now (one hook, one test a step): their 18 bytes ($3D16-$3D27) become a bra.s over them,
+# the rest dead (nops: the run at $39476's, Orig: no original run in a hex piece); their relocation
+# words are superseded. No branch lands inside (test_coop_recon.py test_pass_site).
 GAME_CODE = {
-    0x4270: (("600a", Orig(0x1555C, 4), Orig(0x1555C, 4), "4e71"),
-             "play loop: jsr $70A0.l; jsr $45AE.l -> bra.s $427C (+ 5 nops, never run): Coop_Pass "
-             "(the hook at $426A) makes the three calls, $45AE's rts returns here"),
+    v110.COOP["fire_call"]: (("6010",) + (Orig(0x39476, 4),) * 4,
+             "play loop: jsr $6470.l; clr.w $4A0C0.l; jsr $4094.l -> bra.s $3D28 (+ 8 nops, never "
+             "run): Coop_Pass (the hook at $3D10) makes the three, its rts returns here"),
 }
-# Each table's SHA1 over its sites' (address, size, bytes) in the tested program (site_digest; the
-# sites: digest_sites). `link.py --digests` prints them for the tables as written.
-TABLE_SHA1 = {
-    "io_code": "cac933e40acb918a2d25e2fa5699353dd9dc6453",
-    "title_code": "ae94fc61e3785a009cb67c989bab4c65d3dc9f88",
-    "title_hook": "d435b624fc6e171b00d33614c696bee2327889ab",
-    "game_hook": "3af182cfa9d209721eab5a2a1d30028169272020",
-    "game_code": "324becac206bbb504aa29cf28040fff3533b764f",
+# The build's own patches (v1.10 Plan 2 Task 2; core, whatever the groups): at -> (new, why), as
+# GAME_CODE (whole instructions both ways; a relocation word under a site lies wholly inside it,
+# superseded when the edit changes its bytes, rewritten as usual when an Orig piece keeps them),
+# the pieces also Addr and Sym. The pool patch (v110.POOL_PATCH: 256 slots, the debris limit;
+# tests/x68k/pool_patch.lua makes the same in the original's RAM), layout's cuts at their entry
+# (layout.json cuts.functions: each one must have a site here; the return values: layout.py
+# CUT_RETURNS), XSP's rotation option, the input recorder bypassed (its record halves return
+# the pad's input and store nothing; the init and playback halves stay: the attract demo's).
+# The title menu's exit (the user's ruling of 2026-11-30, option 2a): main's way out on the menu's
+# item 4 goes back to the menu's call instead of into the cut exit (TRAP_CUT_CALLERS below).
+
+
+def _bra_s(at, to):
+    """bra.s from `at` to `to`, as hex: $6000 | the 8-bit displacement from at + 2 (not 0, not -1:
+    those are the word and long forms)."""
+    d = to - (at + 2)
+    if not -128 <= d <= 127 or d in (0, -1):
+        raise LinkError("bra.s $%X -> $%X: displacement %d" % (at, to, d))
+    return "%04x" % (0x6000 | (d & 0xFF))
+
+
+BUILD_CODE = {
+    0x407A: ((Orig(0x407A, 2), "0101"),
+             "pool patch: cmp.w #$180,d0 -> #$101 (POOL_CAP + 1): the build loop makes 256 slots"),
+    0x4080: ((Orig(0x4080, 2), "0100", Orig(0x4084, 4)),
+             "pool patch: move.w #$17F,free_count -> #$100 (POOL_CAP) free slots; the free count's "
+             "relocation word kept (rewritten as usual)"),
+    0x10972: (("4ef9", Sym("DEBRIS_STUB")),
+              "pool patch: the debris spawner's first 6 bytes (move.l a3,-(a7); movea.l 8(a7),a3) "
+              "-> jmp GAME_DEBRIS_STUB, which refuses a piece while fewer than DEBRIS_MIN slots "
+              "are free (one random draw kept) and else runs them and jumps back"),
+    0x0DBA: ((Orig(0xDE3C, 4),),
+             "cut: the DEMO.REP save (its callers: the name entry's tail jmp $1FC6, whose caller "
+             "ignores d0; kakushi SAVE DEMO.REP's $2D38, unreachable with group kakushi on: "
+             "TITLE_CODE $2D78): link.w -> moveq #0,d0; rts"),
+    0x1106: ((Orig(0xDE3C, 4), Orig(0x39476, 4)),
+             "cut: the SCORE.DAT save (callers $1FA8, $2896 ignore d0; the table stays in RAM): "
+             "move.l d3,-(a7); pea $3C22E.l -> moveq #0,d0; rts (+ 2 nops, never run)"),
+    0x3966A: ((Orig(0xDE3C, 4),),
+              "cut: printf (callers $34C4, $351A, $35BA, $4734 return or carry on, d0 unread): pea "
+              "8(a7) -> moveq #0,d0; rts (nothing printed)"),
+    0x468E: ("4afc",
+             "cut: exit (its callers: TRAP_CUT_CALLERS, none reachable once main resumes): move.l "
+             "a3,-(a7) -> illegal (vector 4 here)"),
+    0x3F48: ("%04x" % NOP + _bra_s(0x3F4A, 0x3F3E),
+             "main, the title menu's item 4 (exit; the user's ruling of 2026-11-30, option 2a): "
+             "movem.l (a7)+,d3-d5/a3-a4 (main's epilogue before its jmp to exit $468E) -> nop; "
+             "bra.s $3F3E: back to the menu's call (jsr (a4), a4 = $2DAC, d4/d5/a3 as main set them "
+             "at $3F26-$3F38), so exit returns to the title; the jmp at $3F4C is not reached (the "
+             "nop first: bra.s; nop would carry a 3-byte run of the original, "
+             "test_tables_carry_no_original_runs)"),
+    0x39B64: ("4afc4e71",
+              "cut: the XC startup's exit after main returns (main never returns on the Neo Geo): "
+              "lea $C(a7),a7 -> illegal (vector 4 here)"),
+    0x2FD6A: ((Orig(0x38E08, 4),),
+              "XSP's rotation option, turning PCG_DAT (called per pattern by $50D0, d0 unread): "
+              "movea.l 4(a7),a0 -> rts (+ nop, never run): PCG_DAT is C-ROM on the Neo Geo"),
+    0x303A2: ((Orig(0x38E08, 4),),
+              "the cell routine's rotated form (v1.10 Plan 3 Task 8; its callers $5574, $56AE take "
+              "it only under XSP's rotation option, $4A112 non-zero): movem.l d3-d5/a3-a5,-(a7) -> rts (+ "
+              "nop, never run): not drawn (the straight form $301F6 is Shim_BgCell's)"),
+    0x0F1C: ((Orig(0x39476, 4), Orig(0x39476, 4)),
+             "recorder, stick init: move.w #$FFFF,$82000.l (the record half's first-frame flag, "
+             "dropped) -> 4 nops"),
+    0x0F52: (("605e", Orig(0x39476, 4)),
+             "recorder, stick record half: move.l $3C22A.l,d1 -> bra.s $FB2 (+ 2 nops, never run): "
+             "returns d0, the pad's stick ($456E, mapped through $3C20E when the stick rotation is on), "
+             "and stores nothing"),
+    0x1078: (("6046", Orig(0x39476, 4)),
+             "recorder, buttons record half: movea.l $3C222.l,a0 -> bra.s $10C0 (+ 2 nops, never "
+             "run): returns d0, the pad's buttons ($45AE, swapped when SWAP is on), and stores "
+             "nothing"),
 }
-# Game routines the shim replaces (Plan 3 Task 3, src/shim/text.asm): name -> entry (base-0).
-# Each entry becomes `jmp SHIMJT_<name>` as the XSP C entries do; Shim_<name> keeps the routine's
-# stack arguments and register effects (tests/tools/test_text_regs.py) and draws on the Neo Geo.
-SHIM_ENTRIES = {
-    "Text8": 0x1618,        # (x, y, ch): an 8x8 character into text VRAM (14 callers)
-    "Text16": 0x173C,       # (x, y, g): a 16x16 glyph (the bomb icons)
-    "TextClear": 0x1888,    # (): clears all of text VRAM
-}
-# Game variables the shim's replacements use: name -> (base-0 offset, written by the shim[,
-# size]): with a size, GV_<name> covers that many bytes, which must lie in one layout object.
-SHIM_VARS = {
-    "TEXT_SUPER": (0x193A, True),    # the text routines' _B_SUPER(0) return, stored then tested
-    "TEXT_FONT": (0x193E, False),    # the font pointer ($160E stores it at the font load)
-    "TEXT_R21": (0x1942, True),      # $1888's copy of CRTC R21 (text simultaneous access)
-    # the view (Plan 3 Task 7, src/shim/view.asm) reads, never writes:
-    "PLAYER_Y": (0x27892, True, 4),  # the ship's y (1/64 px), then its x; the co-op writes both
-    "DEATH_TIMER": (0x221A8, False), # 0 while the ship lives; counts up from a hit
-    "LIVES": (0x221AC, False),       # spare ships (0: the next death ends the game)
-    # the settings' homes the preserved block keeps (Plan 5 Task 2, src/shim/resume.asm Keep_*):
-    # read at every save, written back at a title-mode resume
-    "XSP_MODE": (0x221F4, True),     # XSP MODE (the start-up's 2; CONFIG no longer sets it)
-    "SWAP": (0x221F2, True),         # CONFIG's SHOT/BOMB swap
-    "PCM_PLAY": (0x17512, True),     # CONFIG's PCM PLAY number
-    "BGM_PLAY": (0x17514, True),     # CONFIG's BGM PLAY number
-    "MUTEKI": (0x221F8, True),       # KAKUSI's muteki
-    "ACCHOH": (0x221F6, True),       # KAKUSI's acchoh
-    "STAGE": (0x221FA, True),        # KAKUSI's stage, CONTINUE's stage
-    # the attract demo (Plan 5 Task 4, src/shim/demo.asm) reads, never writes:
-    "FRAME": (0x22210, False),       # the game step (cleared at the play loop's entry, +1 a step):
-                                     # the demo's stream is keyed to it
-    # the co-op (two-player plan, src/shim/coop.asm): the runs it saves, swaps and reads
-    "PLAYER_BLK": (0x22196, True, 28),     # the player block
-    "PAD": (0x17C8E, True, 4),             # the stored pad bytes ($70A0's strig now, before)
-    "SCORE_ADD": (0x221FC, True, 4),
-    "SCORE": (0x22200, True, 4),
-    "GAMEOVER": (0x2220A, True, 2),
-    "BOMB": (0x2B8AC, True, 2),            # the bomb timer
-    "SHOT_FREE": (0x22152, True, 60),      # the free-shot stack
-    "SHOT_NFREE": (0x2218E, True, 2),      # its count
-    "SHOTS": (0x26992, True, 0xF00),       # 30 shots x $80
-    "OBJECTS": (0x278A6, True, 0x4000),    # 128 objects x $80 (the co-op reads them; WAVES
-                                           # raises a new boss's hit points, +$3E)
-    # WAVES (the WAVES plan, src/shim/waves.asm): a lane's phase and timer exchanged with these
-    "PHASE": (0x2B8A6, True, 4),           # the stage script's phase, then its timer
-    "BOSS": (0x22208, False),              # a boss alive ($20, the play loop counts it down)
-    "OBJ_FREE": (0x27896, False, 16),      # the object table's free bitmap (a set bit: a free slot;
-                                           # WAVES' clearing waits for every slot free)
-}
-REGS = ["d%d" % i for i in range(8)] + ["a%d" % i for i in range(7)]
-# ROM objects the game reloads from a file after the resume point (layout rule 5, "reloaded file
-# data"): object start -> (file under GAME, file offset, how the game reads it). link.py fills
-# each with the bytes the game's fread stores there, min(object size, file size - offset) from the
-# offset; the rest keeps its snapshot value. On the Neo Geo the bytes are then already in place:
-# the shim's _READ into them only compares, and fread's own copies from its stdio buffer write
-# the same values (tests/neo/tripwire.lua lets equal writes into these objects through).
-FILE_RELOADS = {
-    0x1FF52: ("XSP_DAT\\SAM.BG0", 16, "$6512: fopen, four fread(4) header longs, "
-              "fread($1FF52, 1, $100) at $6604 (64 bytes: the file's rest)"),
-    0x20052: ("XSP_DAT\\SAM.BG1", 16, "$6512: fopen, four fread(4) header longs, "
-              "fread($20052, 1, $100) at $6672"),
-    0x20152: ("XSP_DAT\\SAM.PAR", 8, "$6512: fopen, two fread(4) header longs, "
-              "fread($20152, 1, $2000) at $66B8"),
+# The callers of each BUILD_CODE cut that traps (an illegal instruction: a cut whose callers must
+# never reach it), each accounted for (v1.10 fix-v110-menu-nameentry, 2026-11-30: the exit cut's note
+# named one caller, $474E, while main's jmp at $3F4C -- the title menu's item 4 -- reached it and
+# stopped the machine with vector 4, the user's lock): cut -> {referencing instruction: why it never
+# runs once main resumes}. tests/tools/test_link.py test_trap_cut_callers_accounted finds every
+# reference (relocations, jsr/jmp/bsr/bra targets, absolute and PC-relative operands, jump tables) in
+# the original and checks it is listed here and not reachable in the patched text (reachable_patched).
+TRAP_CUT_CALLERS = {
+    0x468E: {
+        0x3F4C: "main's jmp on the title menu's item 4 (exit): BUILD_CODE $3F48's bra.s $3F3E before "
+                "it, nothing else branches to it",
+        0x474E: "fopen's wrapper ($4712), its failure path (print, key wait, exit): reached only by "
+                "the saves' and the start-up's loads",
+        0x4790: "malloc's wrapper ($4758), its failure path (print, key wait, exit): start-up only",
+        0x5506: "a loader's size check ($54DE: more than $2000, print, key wait, exit): start-up only",
+    },
+    0x39B64: {},
 }
 
-# Sound (Plan 4): the cue table and the tune table (original addresses) and the tunes by tune
-# index, from tools/mksound.py (one source); game.inc gets their P-ROM values (sound_equates).
-SOUND = {"cue_table": mksound.CUE_TABLE, "tune_table": mksound.TUNE_TABLE,
-         "tune_size": mksound.TUNE_SIZE, "tunes": [e for e, _ in mksound.TUNES]}
+# Code the link emits after the PC-relative stubs (in stubs.bin, at GAME_<name>): name -> (new,
+# why), BUILD_CODE's pieces but Sym. Its Orig pieces' sources are in build_code's digest.
+BUILD_STUBS = {
+    "DEBRIS_STUB": ((Orig(0xCC2E, 4), Addr(v110.FREE_COUNT), "650c", Orig(0x10972, 6), "4ef9",
+                     Addr(0x10978), "4eb9", Addr(v110.POOL_PATCH["rand"]), Orig(0xDE3C, 4)),
+                    "the debris limit (pool_patch.lua's code table, its addresses mapped): cmpi.w "
+                    "#DEBRIS_MIN,free_count; bcs.s refuse; the spawner's 6 bytes; jmp $10978; "
+                    "refuse: jsr rand (the spawner's one draw per piece); moveq #0,d0; rts"),
+}
+# Each table's SHA1 over its sites' (address, size, bytes) in the tested program (site_digest; the
+# sites: digest_sites). `link.py --digests` prints them for the tables as written. All are over
+# v1.10's program: the co-op's code tables (game_hook, game_code) since the v1.10 co-op plan's Task 2
+# (game_hook's is v110.COOP["sites_sha1"]), title_code and title_hook since v1.10 Plan 5 Task 2.
+TABLE_SHA1 = {
+    "io_code": "da39a3ee5e6b4b0d3255bfef95601890afd80709",      # empty (v1.10 Plan 2 Task 5)
+    "build_code": "542165dc957e96db0d57df9fd2eed478c85f688f",
+    "title_code": "c9122134e9c447a9113c7447c26595a04d459f1e",    # the wrap (Plan 5 Task 2),
+                                                                  # CONFIGURE's edits and rows (Task 3),
+                                                                  # kakushi's gate and menu (Task 4)
+    "title_hook": "09d98aa1a949f3266fdf308ee0097f28ec163e3c",    # Title_Hook's four sites (Task 2),
+                                                                  # Config_Hook's three (Task 3),
+                                                                  # kakushi's gate and labels (Task 4)
+    "game_hook": "81b41fcf8219287e12f83613a8a334178bd64101",    # v110.COOP["sites_sha1"] (the co-op
+                                                                  # plan's Task 2; the item, Task 6;
+                                                                  # the ending, Task 7 fix round 1;
+                                                                  # the name entry's two calls, Task 11)
+    "game_code": "5a77fdf4fe509ba78a83131cb5ca652b44b3d4e7",    # the pass's bra.s at $3D16 (ditto)
+    "shim_entries": "f5902c63387546bc61c1559754070da1694116c0",  # GPalet, BgCell, Text8, TextClear
+                                                                  # (Plan 3 Tasks 7, 8, 9), BlankWait
+                                                                  # (Plan 4 Task 6: $2FF62-$2FF7F)
+    "shim_vars": "067277a5f41ac9c3dc3eca7220742bb04001bbef",     # the palettes', the background's,
+                                                                  # TEXT_R21, FLASH, FLASH_TBL (Tasks 7-9),
+                                                                  # PLAYER_Y, DEATH_TIMER, LIVES (Task 10),
+                                                                  # the settings and TITLE_MENU (Plan 5
+                                                                  # Task 2), FRAME (Task 3), the
+                                                                  # demo's five (Task 6), SCORE_TABLE
+                                                                  # and SCORE_HI (Task 8), the
+                                                                  # co-op's three (co-op Task 2), its
+                                                                  # context, shots and list (Task 4),
+                                                                  # the game over, score, extends (Task 6),
+                                                                  # the stage word and phase (Task 7)
+                                                                  # and the pause's string (its fix
+                                                                  # round 1)
+    "sound": "f0948d46613505b1ad3d63c02be4a206c9ed40d1",          # the cue and tune tables' witnesses
+                                                                  # (v1.10 Plan 4 Task 6)
+}
+# Game routines the shim replaces: name -> (entry (base-0), group). Each entry becomes
+# `jmp SHIMJT_<name>` as the XSP entries do; Shim_<name> keeps the routine's stack arguments and
+# register effects and draws on the Neo Geo. The table's digest (TABLE_SHA1["shim_entries"]) is over
+# each entry's 6 bytes (the jmp's), checked whenever one of its entries is linked. v0.10's text
+# routines ($1618, $173C, $1888) are gone (v1.10 Plan 3 Task 1); the presentation plan (Task 10)
+# adds v1.10's ($2F06A, $2F176, $2F2AA ...) with its group. v1.10 Plan 3 Task 7: the XC library's
+# palette write $39788 (gpalet's, under $39764's _SUPER wrapper: d1 = index, d2 = colour), whose
+# `lea $E82000,a0` would land in unmapped space -- Shim_GPalet (palette.asm) writes the Neo entries
+# graphic colour d1 feeds and returns d0 = 0, the original's write path (its three callers pass a
+# colour, never -1: test_link.py test_gpalet_never_reads). v1.10 Plan 3 Task 8: the cell routine
+# $301F6(pcg, cell, page, x, y), which draws a 32 x 32 cell into the graphic pages ($C00000: the Neo
+# Geo's BIOS ROM) -- Shim_BgCell (sprites.asm) queues it for the VBlank's chains (its callers read
+# none of d0-d2/a0-a2 after it: test_link.py test_bgcell_callers_ignore).
+# v1.10 Plan 3 Task 9: the text routines $2F06A (x, y, ch: one 8 x 8 character) and $2F2AA (the
+# clear), which write the X68000's text VRAM ($E00000: nothing on the Neo Geo) -- Shim_Text8 /
+# Shim_TextClear (text.asm) write the shim's cell model, which the VBlank draws on the fix layer and
+# the text sprites; d0, d1 and d2-d7/a2-a6 as the originals leave them, a0/a1 read by no caller
+# (tests/tools/test_text_regs.py test_text_callers_ignore). $2F176 has no caller.
+# v1.10 Plan 4 Task 6, group sound: the blank wait $2FF62(n) (n + 1 vertical blanks on MFP GPIP's
+# V-DISP bit, no trap: v110.BLANK_WAIT, the one blank wait outside xsp's, called by every menu and
+# by the play loop's stage start, game over and pause) -- Shim_BlankWait (resume.asm) waits the same
+# blanks on the same bit (the shim's GPIP model, IOSH_E88001) and gives _ADPCMSNS's busy model one
+# game step each (docs/notes/v110-sound.md "The busy model's tick"). A whole-routine jmp, not a
+# displaced-instruction hook: $2FF66, inside the jmp's 6 bytes, is its loop's branch target. d1, d0
+# and the flags as the original leaves them. (Fix round 1, review M6: an entry may give a third
+# field, the bytes its digest covers when the shim re-implements more than the jmp's 6 -- here the
+# whole routine, $2FF62-$2FF7F, 30 bytes to its rts.) A shim entry's jmp may not lie on a fixed
+# screen's site or a relist clear (fixed_views(), as the hooks and code edits: fix round 1, I1).
+SHIM_ENTRIES = {"GPalet": (0x39788, "core"), "BgCell": (0x301F6, "core"),
+                "Text8": (0x2F06A, "core"), "TextClear": (0x2F2AA, "core"),
+                "BlankWait": (v110.BLANK_WAIT, "sound", 30)}
+# Game variables the shim's replacements use: name -> (base-0 offset, written by the shim, size,
+# witness_pc, group): GV_<name> covers `size` bytes, which must lie in one layout object;
+# witness_pc is an instruction of the game that holds a relocation to the offset (the link checks
+# it: a wrong offset fails), and the table's digest (TABLE_SHA1["shim_vars"]) is over each witness
+# instruction's bytes. v0.10's variables (the text routines', the view's, the settings', the demo's,
+# the co-op's runs) are gone (v1.10 Plan 3 Task 1): each plan that brings its group back adds
+# v1.10's with their group. v1.10 Plan 3 Task 7 (palette.asm Pal_Blank): the blank routine $5A3A's
+# palette requests and buffers, read only (the routine clears its own requests), each witnessed by
+# $5A3A's own instruction: the graphic request (`move.w $4A11A,d0` at $5A96) and its 256 colours
+# (`lea $4A11C,a1` at $5AA4), the sprite request ($5AF0) and its blocks 1-15 ($5AFE); and the text
+# colours _TPALET2's caller passes (TEXT_PAL).
+SHIM_VARS = {
+    "PAL_REQ_GR": (0x4A11A, False, 2, 0x5A96, "core"),
+    "PAL_GR": (0x4A11C, False, 512, 0x5AA4, "core"),
+    "PAL_REQ_SP": (0x4B51C, False, 2, 0x5AF0, "core"),
+    "PAL_SP": (0x4B53E, False, 480, 0x5AFE, "core"),
+    # _TPALET2's text colours 1-15: the words its one caller ($5204) passes, from $4B760
+    # (`lea $4B760,a3` at $51F8); palette.asm's lap writes them in the VBlank (Task 7 fix round 1)
+    "TEXT_PAL": (0x4B760, False, 30, 0x51F8, "core"),
+    # v1.10 Plan 3 Task 8 (sprites.asm): the cell routine's chips table, both banks ($2000 each: the
+    # bank = (pcg - GV_BG_PCG) >> 13; `adda.l #$8424a, a1` at $5604), and the X scroll $90464 (0 or
+    # $100: the pages' half; `add.w $90464.l, d1` at $5622) the guard reads for the overlay sprites'
+    # places, both read only
+    "BG_PCG": (0x8424A, False, 0x4000, 0x5604, "core"),
+    "BG_X": (0x90464, False, 2, 0x5622, "core"),
+    # v1.10 Plan 3 Task 9 (text.asm Shim_TextClear): $2F2AA's saved CRTC R21 (compared state), written
+    # as the original writes it (`move.w $e8002a.l, $2f3ca.l` at $2F2AE)
+    "TEXT_R21": (0x2F3CA, True, 2, 0x2F2AE, "core"),
+    # (palette.asm Flash_Pre) the flash counter $4A0BE, read only after the blank routine moved it:
+    # not 0 while the flash runs (`move.w $4a0be.l, d0` at $5BF4, the routine's own read)
+    "FLASH": (0x4A0BE, False, 2, 0x5BF4, "core"),
+    # (fix round 1, palette.asm Flash_Early) the flash's table: 11 entries (VC R1's high bits, text
+    # colour 0), read only ahead of the blank routine (`lea $48960.l, a0` at $5C06, the routine's)
+    "FLASH_TBL": (0x48960, False, 44, 0x5C06, "core"),
+    # v1.10 Plan 3 Task 10, group presentation (view.asm View_Build, sprites.asm Spr_Rooms), all read
+    # only: the ship's y (1/64 px; v1.10 keeps x at $4CC9E, before it: a word, not v0.10's y:x long),
+    # witnessed by the ship's move (`move.w d1, $4cca0.l` at $5FA0); the death timer (0 alive, 1 on
+    # the hit and up: `move.w $59398.l, d0` at $5E94, the ship routine's test); the spare ships
+    # (`cmp.w $5939c.l, d3` at $5D42, the HUD's lives print $5D36)
+    "PLAYER_Y": (0x4CCA0, False, 2, 0x5FA0, "presentation"),
+    "DEATH_TIMER": (0x59398, False, 2, 0x5E94, "presentation"),
+    "LIVES": (0x5939C, False, 2, 0x5D42, "presentation"),
+    # v1.10 Plan 5 Task 2, group title (resume.asm's preserved block, title.asm): the settings
+    # CONFIGURE and kakushi set, their homes in the game's own RAM (v110.CONFIG_MENU, KAKUSHI_MENU),
+    # written by Keep_Restore at a title-mode resume, each witnessed by its own menu's handler or
+    # value print: GAME LEVEL, the shot/bomb swap (iocs.asm's auto-fire reads it too: the one SWAP,
+    # the pre-flight's F2), MUTE SE, MUTE BGM, the SE TEST and MUSIC TEST numbers; kakushi's VWAIT,
+    # MUTEKI, TD_SPEED, JK_SPEED, BOSS_ONLY, DEBUG_MODE, and the CONTINUE block's stage word (its low
+    # nibble kakushi's STAGE, its high nibble ACCHO, v1.10's one word for both) and its copies of
+    # TD_SPEED, JK_SPEED and BOSS_ONLY (the handlers write both: CONTINUE plays the copies). SWAP is
+    # core since Task 4 (Task 3's review, the controller's ruling): iocs.asm's AUTO FIRE, demo.asm and
+    # coop.asm read it whatever groups are on; Keep_Restore (group title) writes it
+    "LEVEL": (0x4A0F8, True, 2, 0x2618, "title"),
+    "SWAP": (0x4A10C, True, 2, 0x2746, "core"),
+    "MUTE_SE": (0x4A116, True, 2, 0x2796, "title"),
+    "MUTE_BGM": (0x4A118, True, 2, 0x27BE, "title"),
+    "SE_TEST": (0x4A0FC, True, 2, 0x27E0, "title"),
+    "MUSIC_TEST": (0x4A0FE, True, 2, 0x2820, "title"),
+    "VWAIT": (0x4A102, True, 2, 0x2BD6, "title"),
+    "MUTEKI": (0x4A104, True, 2, 0x2C04, "title"),
+    "STAGE": (0x4A0E0, True, 2, 0x2C18, "title"),
+    "TD_SPEED": (0x4A106, True, 2, 0x2C70, "title"),
+    "JK_SPEED": (0x4A108, True, 2, 0x2CAA, "title"),
+    "BOSS_ONLY": (0x4A10A, True, 2, 0x2CE4, "title"),
+    "DEBUG": (0x4A110, True, 2, 0x2D06, "title"),
+    "TD_COPY": (0x4A0E6, True, 2, 0x2C94, "title"),
+    "JK_COPY": (0x4A0E8, True, 2, 0x2CCE, "title"),
+    "BOSS_COPY": (0x4A0E4, True, 2, 0x2CF6, "title"),
+    # (title.asm) the title menu's one string, read only: its lines printed by the shim on the
+    # port's rows (`pea $3C793.l` at $2E42, the redraw's push of it; a ROM object of its own)
+    "TITLE_MENU": (0x3C793, False, 42, 0x2E42, "title"),
+    # v1.10 Plan 5 Task 3, group autofire (iocs.asm's AUTO FIRE): the game's step counter, read only
+    # (the held shot reads released in the steps whose number is AUTOFIRE_PERIOD - 1 modulo it): the
+    # play loop's `addq.w #1,$4a0ca.l` at a step's end ($3DFE; v110.STEP). One name for it, GV_FRAME
+    # (the pre-flight's F2: iocs.asm's, coop.asm's and demo.asm's); the swap is Task 2's SWAP. Core
+    # since Task 4 (Task 3's review, the controller's ruling: read by groups autofire, demo and coop)
+    "FRAME": (0x4A0CA, False, 2, 0x3DFE, "core"),
+    # v1.10 Plan 5 Task 6, group demo (demo.asm Demo_Frame, Demo_Title), all read only: the attract
+    # demo is the game's own DEMO.REP, played by its playback halves (v110.RECORDER_PLAYBACK); the
+    # shim ends it at the recording's end and at the title after its game. The playback's two
+    # pointers (v110.DEMO_STATE: the stick's, `move.l $3c22a.l, d0` at $FF6; the buttons',
+    # `movea.l $3c222.l, a0` at $10D2), the recording's bounds in P-ROM (DEMO_STICK_END_PTR, the
+    # stick's last byte: `move.l a0, $3c226.l` at $FAC; DEMO_BUTTONS_PTR, the buttons' lowest:
+    # `move.l $3c222.l, $3c21e.l` at $10B6) and main's demo flag (v110.AUTOPLAY demo: `move.w #1,
+    # $4a0a4.l` at $4028; START clears it at $3F9A, CONTINUE at $3FCE)
+    "DEMO_STICK": (0x3C22A, False, 4, 0xFF6, "demo"),
+    "DEMO_BUTTONS": (0x3C222, False, 4, 0x10D2, "demo"),
+    "DEMO_STICK_END": (0x3C226, False, 4, 0xFAC, "demo"),
+    "DEMO_BUTTONS_LO": (0x3C21E, False, 4, 0x10B6, "demo"),
+    "DEMO_ON": (0x4A0A4, False, 2, 0x4028, "demo"),
+    # v1.10 Plan 5 Task 8, group title (resume.asm: the ranking kept until power-off): the score table
+    # (v110.SCORE_TABLE, 240 bytes; the ledger's ruling: kept in place, so the shim only sums it for
+    # the preserved block's mark: read only), witnessed by the score reset's copy's destination (`pea
+    # $49fb4.l` at $114A); the HUD's HI (v110.SCORE_HI, a long in the demo flag's object), written by
+    # the resume from the block's copy KEEP_HI, witnessed by the play loop's raise (`move.l d0,
+    # $4a0a6.l` at $2368)
+    "SCORE_TABLE": (0x49FB4, False, 240, 0x114A, "title"),
+    "SCORE_HI": (0x4A0A6, True, 4, 0x2368, "title"),
+    # The v1.10 co-op plan's Task 2, group coop (coop.asm's pass-through: the replaced instructions'
+    # operands, and Coop_Pass's share of the play loop): the bomb timer (v110.AUTOPLAY["bomb"],
+    # Coop_Tail's read; read only, witnessed by B's test `or.w $59390.l, d0` at $692A), score_add (Coop_Over's
+    # read; `clr.l $4a0aa.l` at $3A68, the game over's own flush) and the stage handler's counter
+    # Coop_Pass clears between the fire routine and the objects' loop, as the play loop did
+    # (v110.COOP["pass_cleared"]; the play loop's start `clr.w $4a0c0.l` at $3A10)
+    "BOMB_TIMER": (v110.AUTOPLAY["bomb"], True, 2, 0x692A, "coop"),
+    "SCORE_ADD": (v110.COOP["score"]["add"], True, 4, 0x3A68, "coop"),
+    "STAGE_COUNTER": (v110.COOP["pass_cleared"], True, 2, 0x3A10, "coop"),
+    # The v1.10 co-op plan's Task 4, group coop (coop.asm's two-player pass; the bomb timer and
+    # score_add above written since: a respawn's cut of the other player's bomb put back, P2's hits
+    # moved to P2's score_add, both in Coop_Exchange's runs): player 2's context, the runs of
+    # v110.COOP["context"] Coop_Exchange swaps (shim.inc COOP_P2_*), each witnessed by an instruction
+    # of the ship code -- the ship's x (`move.w $4cc9e.l, d0` at $5ED8, the shield blast's), its serial
+    # (`move.w $4ccc8.l, -$56(a6)` at $69C6, the bomb's spawn), the power ($5CA8's `movea.w $9047e.l,
+    # a1`), the ship's state ($5DA8's `clr.w $9048e.l`), the shield ($5DFC's `clr.w $5938a.l`), the
+    # stock ($5E32's `clr.w $59392.l`), the item chain ($5E26's `clr.w $4a0b6.l`); the shots
+    # (Coop_Hit's damage: `lea $4bd1e.l, a3` at $6D0E, the hit's; slots 0-$1C, one layout object;
+    # slot $1D's, Coop_P2Enter's retire, the next one: `lea $4cb9e.l, a2` at $671C, the tail's; placed
+    # one after the other, coop.asm checks), the free shots' count and list (Coop_Take1D: `clr.w $9048c.l` at $5D06, `lea $904a0.l, a0` at $6530), and the
+    # objects' list head (Coop_Objects, read only: `movea.l $4d33c.l, a3` at $4096, the loop's own)
+    "SHIP": (v110.COOP["context"][0][0], True, 8, 0x5ED8, "coop"),
+    "SERIAL": (v110.COOP["context"][1][0], True, 2, 0x69C6, "coop"),
+    "POWER": (v110.COOP["context"][2][0], True, 14, 0x5CA8, "coop"),
+    "SHIP_STATE": (v110.COOP["context"][3][0], True, 18, 0x5DA8, "coop"),
+    "SHIELD": (v110.COOP["context"][4][0], True, 6, 0x5DFC, "coop"),
+    "STOCK": (v110.COOP["context"][5][0], True, 12, 0x5E32, "coop"),
+    "CHAIN": (v110.COOP["context"][7][0], True, 2, 0x5E26, "coop"),
+    "SHOTS": (v110.FIRE["shots"], True, 29 * v110.SLOT, 0x6D0E, "coop"),
+    "SHOT_1D": (v110.FIRE["shots_last"], True, v110.SLOT, 0x671C, "coop"),
+    "SHOTS_FREE": (v110.FIRE["shots_free"], True, 2, 0x5D06, "coop"),
+    "FREE_LIST": (v110.COOP["shared"][2][0], True, 60, 0x6530, "coop"),
+    "OBJ_HEAD": (v110.G["list_head"], False, 4, 0x4096, "coop"),
+    # The v1.10 co-op plan's Task 6, group coop (coop.asm Coop_Out, Coop_Join, Coop_Item): the game
+    # over flag (a player out with another in clears the one the ship's code set), P1's score (its
+    # flush at its out, 0 at its buy-in), P1's next extend and extends due (a buy-in's new game's;
+    # Coop_Item's read), each witnessed by the play loop's entry, which sets them for a new game
+    # (`clr.w $4a0c4.l` $38B0, `clr.l $4a0ea.l` $38B6, `clr.w $4a0b2.l` $38BC, `move.l #$f4240,
+    # $4a0ae.l` $38C2)
+    "GAME_OVER": (v110.G["game_over"], True, 2, 0x38B0, "coop"),
+    "SCORE": (v110.G["game"], True, 4, 0x38B6, "coop"),
+    "EXTENDS": (0x4A0B2, True, 2, 0x38BC, "coop"),
+    "EXTEND": (0x4A0AE, True, 4, 0x38C2, "coop"),
+    # The v1.10 co-op plan's Task 7, group coop (coop.asm Coop_Ending: no join in the ending), both
+    # read only: the stage word (v110.G stage: low nibble the stage, bit 4 the second loop; the play
+    # loop's `move.w $4a0ee.l, d0` at $3A16) and the stage's phase (v110.AUTOPLAY phase, $300 from
+    # the ending's start in loop 2's stage 7: `move.w #$300, $59328.l` at $DE28)
+    "PLAY_STAGE": (v110.G["stage"], False, 2, 0x3A16, "coop"),
+    "PHASE": (v110.AUTOPLAY["phase"], False, 2, 0xDE28, "coop"),
+    # (Task 7 fix round 1: coop.asm Coop_Paused) the game's own pause's string, read only: its
+    # "pause", drawn at text cell (13, 16) while the pause runs (`pea $3CE80.l` at $3B98, the pause
+    # loop's push of it)
+    "PAUSE_STR": (0x3CE80, False, 5, 0x3B98, "coop"),
+}
+# The fixed screens' views (fix-v110-menu-nameentry; the user's rulings of 2026-11-30; measured again
+# in v1.10 Plan 5 Task 5, the spec's "each fixed screen takes the smallest view that keeps all its
+# content clear of the bottom 8 lines the user's TV crops"): a list xsp_out builds is a fixed screen's
+# (only the play loop's xsp_out2 lists follow the ship); its view is the one of the game function that
+# called xsp_out -- the call's return address inside [lo, hi) -- and VIEW_FIXED (0) for any other.
+# name -> (lo, hi, view, xsp_out call sites inside, HUD follows). A screen that builds no list
+# (CONFIGURE, CREDITS, kakushi, the ranking the idle title shows: $11CE) keeps the list before's
+# view, the title's, unless RELISTS below gives it its own.
+# A view is view_for(first, last) of the screen's text rows' lines (8 y to 8 y + 7; the HUD's row 0
+# and the logo not counted: the logo's hidden lines are declared), the rows as the cabinet probe reads
+# them on the port (build/cabinet/probe.json; tests/tools/test_link.py test_views_are_measured); a
+# screen view_for refuses (taller than 216 lines) takes the view the user's ruling names, view_for of
+# its rows but the ones the ruling leaves out (tests/frames/keys.json fixfit_allow).
+# docs/notes/v110-graphics.md "The fixed screens' views":
+#   NAME   the name entry (the ranking: $132C, from its link.w to the rts before $22B6; called at
+#          $3B16 and $3E3A; the attract demo's game over shows its table alone): text rows 1-30, 240
+#          lines, which view_for refuses; rows 2-3 are empty, so at 32 (the user's ruling of
+#          2026-12-08: view_for of rows 4-30, lines 32-247) rows 4-30 show -- the table, the letter
+#          grid, its cursor's bracket (its bottom, row 30, on screen lines 208-215, clear of the
+#          cropped lines) and END -- and the ranking's title (row 1) goes off the top, as at 24 (the
+#          user's ruling of 2026-11-30, option A, which left the bracket's bottom on the cropped
+#          lines). The one screen whose HUD cells follow its view (the list's PB_HUDF; text.asm
+#          Text_VRow: row 1 is a HUD row, off the top with the field)
+#   TITLE  the title menu ($2DAC up to $30AA, the next function): the menu's four lines on rows 20-26
+#          (exit gone, Plan 5 Task 2; the coin-op MVS's INSERT COIN, TIME and CREDIT among them;
+#          CONTINUE's cursor): lines 160-215, view 0 -- the logo whole from line 8 under the HUD's
+#          row 0. Its list stays on through CONTINUE
+# game.inc: SCREEN_<name>_LO / _HI (P-ROM addresses), SCREEN_<name>_VIEW (view.asm View_Fixed),
+# SCREEN_NAME_HUD. fixed_views() checks the sites against the program and the views, and that no
+# hook or build patch lies on a site or its return (a later plan's hook would otherwise send the
+# screen back to view 0 unseen); tests/tools/test_link.py test_fixed_screen_sites the bounds
+# (function starts) and that every xsp_out call is classified.
+VIEWS = (0, 8, 16, 24, 32)            # the views on a fix row (view.asm VIEW_MAX 32)
+VIEW_SHOWN = 216                      # screen lines clear of the 8 the user's TV crops (216-223)
+
+
+def view_for(first_line, last_line):
+    """The smallest view of VIEWS whose shown lines (view .. view + 215) hold a screen's text lines
+    first_line .. last_line (field lines), or LinkError: the screen is taller than 216 lines (that
+    view would be above its first line)."""
+    for view in VIEWS:
+        if last_line <= view + VIEW_SHOWN - 1:
+            if view > first_line:
+                break
+            return view
+    raise LinkError("view_for: lines %d-%d do not fit in %d lines" % (first_line, last_line, VIEW_SHOWN))
+
+
+def _rows(first, last):
+    """Text rows first .. last -> their field lines (first line, last line)."""
+    return 8 * first, 8 * last + 7
+
+
+FIXED_VIEWS = {"NAME": (0x132C, 0x22B6, view_for(*_rows(4, 30)), (0x1378, 0x137A, 0x18DE, 0x1F96, 0x1F98),
+                        True),
+               "TITLE": (0x2DAC, 0x30AA, view_for(*_rows(20, 26)), (0x2DD8, 0x2DDA, 0x2E18, 0x3002, 0x3028),
+                         False)}
+XSP_OUT = 0x2CF40                     # v110.XSP_ENTRIES' xsp_out
+TEXT_CLEAR = 0x2F2AA                  # the text clear (SHIM_ENTRIES TextClear)
+# A screen that builds no list but needs its own view: the text clear the screen makes as it opens is
+# the signal (its call site: the return address Shim_TextClear sees), and the shim builds the title's
+# last list again -- its logo, TITLE_LOGO below -- at the screen's view (view.asm View_Relist, a row
+# of its table each) when the list on display has another; the title's redraw clear ($2E2C: each menu
+# pass after a screen it opened returns, the title's first pass too) builds it again at the title's
+# view. name -> (the clear's call site, a `jsr (aN)` with aN loaded with the text clear in the same
+# function, or `jsr $2F2AA.l`; the view; the HUD following it). game.inc: SCREEN_RELIST_<name>_RET
+# (the return address in P-ROM), _VIEW, _HUD.
+#   CONFIG   CONFIGURE ($238C; its opening clear $2396, a4 from $2390): its header (row 3) and nine
+#            lines to exit on row 22 (Plan 5 Task 3): lines 24-183, view 0 (2026-11-30: 24, its rows
+#            3-30; the logo's top hidden)
+#   CREDITS  CREDITS ($294A; its clear $294E): rows 8-27, lines 64-223, view 8 -- the logo's top 8
+#            lines under the HUD's row 0 (2026-11-30: the title's 16, the logo's top 8 lines hidden)
+#   RANKING  the idle title's ranking (the clear before it, $2F90, a3 from $2DCA; the ranking $11CE,
+#            then up to $100 blanks; a trigger or the stick back to the menu, its redraw at $2E2C):
+#            rows 5-28, lines 40-231, view 16 (as on 2026-11-30)
+#   KAKUSHI  kakushi ($29B8; its opening clear $29C2, a5 from $29BC): its header (row 2), its
+#            items to exit on row 21 (Plan 5 Task 4: SAVE DEMO.REP gone) and the original's build
+#            settings on rows 26-30: lines 16-247, which view_for refuses; at 16, its view of
+#            2026-11-30 (the user's ruling: a debug menu), rows 29-30 (the build's last two settings)
+#            stay below the screen
+RELISTS = {"CONFIG": (0x2396, view_for(*_rows(3, 22)), False),
+           "TITLE": (0x2E2C, FIXED_VIEWS["TITLE"][2], False),
+           "CREDITS": (0x294E, view_for(*_rows(8, 27)), False),
+           "RANKING": (0x2F90, view_for(*_rows(5, 28)), False),
+           "KAKUSHI": (0x29C2, 16, False)}
+# The title's logo, as its opening's last pass sets it ($2DEC-$2E18: 64 passes, y from $4400 down by
+# y * 15 / 16 each, then xobj_set(x, y, 0, info) and xsp_out): read from the program's own
+# instructions by title_logo() -> game.inc TITLE_LOGO_X / _Y / _PT / _INFO.
+TITLE_LOGO_AT = 0x2DEC
+
+
+def title_logo(img):
+    """The title's logo as its opening's last pass sets it (TITLE_LOGO_AT): {x, y, pt, info}, from
+    the loop's instructions (checked by their mnemonics), or LinkError."""
+    want = ["moveq", "move.w", "movea.w", "movea.w", "ext.l", "move.l", "lsl.l", "sub.l", "bpl.b",
+            "moveq", "add.l", "asr.l", "move.w", "move.w", "clr.w", "move.w", "jsr", "jsr", "subq.w",
+            "bne.b"]
+    ins = []
+    for i in _md.disasm(bytes(img[TITLE_LOGO_AT:TITLE_LOGO_AT + 0x40]), TITLE_LOGO_AT):
+        ins.append(i)
+        if len(ins) == len(want):
+            break
+    got = [i.mnemonic for i in ins]
+    if got != want or ins[16].op_str != "$%x.l" % 0x2CA5E or ins[6].op_str != "#$4, d1" or \
+            ins[11].op_str != "#$4, d1" or ins[0].op_str.split(", ")[1] != "d7":
+        raise LinkError("title logo: $%X is not the opening's loop" % TITLE_LOGO_AT)
+    num = lambda op: int(op.split(", ")[0].lstrip("#$"), 16)
+    n, y, x, info = num(ins[0].op_str), num(ins[1].op_str), num(ins[2].op_str), num(ins[3].op_str)
+    for _ in range(n):
+        t = y * 15
+        y = (t + (15 if t < 0 else 0)) >> 4
+    return {"x": x, "y": y & 0xFFFF, "pt": 0, "info": info}
+
+
+def _sweep(img, lo, hi):
+    """The instructions of [lo, hi) in a linear sweep, a word that does not decode (a jump table's
+    data) stepped over."""
+    a = lo
+    while a < hi:
+        n = a
+        for i in _md.disasm(bytes(img[a:hi]), a):
+            yield i
+            n = i.address + i.size
+        a = n + 2                                # (the word at n did not decode, or n is hi)
+
+
+def fixed_views(img, fixed=None, relists=None, patched=()):
+    """FIXED_VIEWS and RELISTS checked against the program (base 0): the ranges apart, each view on
+    a fix row (0-32, a multiple of 8), each listed site a jsr inside its range to xsp_out ($2CF40.l,
+    or through a register a lea of $2CF40 in the range loads), each relist site a call of the text
+    clear; no patched range (`patched`: (lo, hi) of every code table's site link() links -- build,
+    title, game and I/O code, the hooks) over a site, its return address, or the instruction that
+    loads its call register. {name: (lo, hi, view, hud)} and {name: (return address, view)}, or LinkError."""
+    fixed = FIXED_VIEWS if fixed is None else fixed
+    relists = (RELISTS if fixed is FIXED_VIEWS else {}) if relists is None else relists
+    out = {}
+    spans = sorted((v[0], v[1]) for v in fixed.values())
+    if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+        raise LinkError("fixed views: ranges overlap")
+
+    def guard(name, at, size):
+        """name: "fixed view <screen>" or "relist <screen>" (the error names it)."""
+        for lo, hi in patched:
+            if lo < at + size + 2 and at < hi:      # (the call and its return address's word)
+                raise LinkError("%s: a patch at $%X-$%X lies on its site $%X" % (
+                    name, lo, hi, at))
+
+    def calls_to(lo, hi, target):
+        """jsr sites in [lo, hi) calling `target`: absolute, or through a register a lea of it in
+        the range loads (the last load before the site): {site: (size, the load's address and
+        size, or None)}."""
+        held, sites = {}, {}
+        for i in _sweep(img, lo, hi):
+            ops = i.op_str.split(", ")
+            if i.mnemonic in ("lea.l", "movea.l", "movea.w", "move.l") and len(ops) == 2 and \
+                    ops[1].startswith("a") and len(ops[1]) == 2:
+                held.pop(ops[1], None)
+                if i.mnemonic == "lea.l" and ops[0] == "$%x.l" % target:
+                    held[ops[1]] = (i.address, i.size)
+            if i.mnemonic == "jsr" and i.op_str == "$%x.l" % target:
+                sites[i.address] = (i.size, None)
+            elif i.mnemonic == "jsr" and i.op_str.strip("()") in held:
+                sites[i.address] = (i.size, held[i.op_str.strip("()")])
+        return sites
+
+    def guard_call(name, at, call):
+        guard(name, at, call[0])
+        if call[1]:                                 # the instruction loading the call register
+            guard(name, call[1][0], call[1][1] - 2)
+    for name, (lo, hi, view, sites, hud) in sorted(fixed.items()):
+        if not 0 <= view <= 32 or view % 8:
+            raise LinkError("fixed view %s: %d is not a view on a fix row (0-32, a multiple of 8)" % (
+                name, view))
+        calls = calls_to(lo, hi, XSP_OUT)
+        for at in sites:
+            if at not in calls:
+                raise LinkError("fixed view %s: $%X is not a call of xsp_out in the range" % (name, at))
+            guard_call("fixed view " + name, at, calls[at])
+        out[name] = (lo, hi, view, bool(hud))
+    rel = {}
+    for name, (at, view, hud) in sorted(relists.items()):
+        if not 0 <= view <= 32 or view % 8:
+            raise LinkError("relist %s: %d is not a view on a fix row" % (name, view))
+        lo = max([v[0] for v in fixed.values() if v[0] <= at] + [at - 0x400])
+        calls = calls_to(lo, at + 8, TEXT_CLEAR)
+        if at not in calls:
+            raise LinkError("relist %s: $%X is not a call of the text clear" % (name, at))
+        guard_call("relist " + name, at, calls[at])
+        rel[name] = (at + calls[at][0], view, bool(hud))
+    return out, rel
+
+
+REGS = ["d%d" % i for i in range(8)] + ["a%d" % i for i in range(7)]
+# ROM objects the game reloads from a file after the resume point (layout rule 5, "reloaded file
+# data"): object start -> (file under the game folder, file offset, how the game reads it). link.py
+# fills each with the bytes the game's fread stores there, min(object size, file size - offset) from
+# the offset; the rest keeps its snapshot value. None in v1.10: no _OPEN is reachable after the
+# resume (v0.10 had its game-start loader's three).
+FILE_RELOADS = {}
+
+# Sound (Plan 4, group sound; v1.10's since Task 6): the cue table and the tune table, each as
+# (base-0 offset, witness_pc) -- witness_pc an instruction of the game that holds a relocation to the
+# table (the link checks it, as SHIM_VARS' witnesses: a wrong address fails; the table's digest,
+# TABLE_SHA1["sound"], is over the two witness instructions' bytes): se_play's `lea $8301A,a3`
+# ($3528) and bgm_play's `lea $8401E,a3` ($35C8) -- and the tunes by tune index, the BGM numbers
+# in v110.TUNES' order (tools/mksound.py's SND_TUNE_<i>, SND_CMD_PLAY + i); game.inc gets their
+# P-ROM values (sound_equates: SND_CUE_TABLE, SND_TUNE_PTR_<i>, SND_TUNE_PTRS).
+SOUND = {"cue_table": (v110.SOUND["cue_table"], 0x3528),
+         "tune_table": (v110.SOUND["tune_table"], 0x35C8),
+         "tune_size": v110.SOUND["tune_size"], "tunes": [n for n, _ in v110.TUNES]}
+SOUND_TABLES = ("cue_table", "tune_table")      # SOUND's (offset, witness_pc) entries
+
+# The hook groups: each later plan switches its group back on with v1.10's sites (make link
+# GROUPS=a,b; the shim's GRP_<name>)
+GROUPS = ("title", "demo", "coop", "presentation", "autofire", "kakushi", "sound")
+# The groups whose tables still hold v0.10's sites or addresses: link() refuses to switch one on.
+# A later plan removes its group from here once its entries are v1.10's (v1.10 Plan 3 Task 10:
+# presentation's; Plan 4 Task 6: sound's, SOUND's witnesses and digest and the BlankWait entry; Plan
+# 5 Task 2: title's, TITLE_CODE's wrap, TITLE_HOOKS' Title_Hook, the settings' SHIM_VARS; Task 3:
+# autofire's, CONFIGURE's edits and rows, Config_Hook's sites; Task 4: kakushi's, its gate's and its
+# menu's edits and Title_Hook's two sites there; Task 6: demo's, its five SHIM_VARS; the v1.10 co-op
+# plan's Task 2: coop's, GAME_HOOKS and GAME_CODE at v110.COOP's sites, its three SHIM_VARS). None is
+# left: the set stays for a table a later plan brings back with v0.10's sites.)
+V010_GROUPS = frozenset(GROUPS) - {"presentation", "sound", "title", "autofire", "kakushi", "demo",
+                                   "coop"}
+# TITLE_CODE's entries of groups autofire (CONFIGURE, its rows among them: Task 3) and kakushi (its
+# gate and menu: Task 4; v1.10 Plan 5 Task 2 removed v0.10's, the pre-flight's F1)
+_AUTOFIRE_CODE = tuple(sorted(_CONFIG_CODE)) + tuple(sorted(CONFIG_ROWS))
+_KAKUSHI_CODE = tuple(sorted(_KAKUSHI_EDITS))
+# Every hook table entry's group: {table: {key: group}} (link()'s table kinds, and config_rows for
+# CONFIG_ROWS, whose entries are TITLE_CODE's too); a key missing from a table given to link()
+# directly is "core" (link()'s tags)
+GROUP_OF = {
+    "title_code": {at: "kakushi" if at in _KAKUSHI_CODE else
+                   "autofire" if at in _AUTOFIRE_CODE else "title" for at in TITLE_CODE},
+    "config_rows": {at: "autofire" for at in CONFIG_ROWS},
+    "title_hook": {at: "autofire" if v[1] == "Config_Hook" else
+                   "kakushi" if at in _KAKUSHI_HOOKS else "title" for at, v in TITLE_HOOKS.items()},
+    "game_hook": {at: "coop" for at in GAME_HOOKS},
+    "game_code": {at: "coop" for at in GAME_CODE},
+    "shim_entries": {n: v[1] for n, v in SHIM_ENTRIES.items()},
+    "shim_vars": {n: v[4] for n, v in SHIM_VARS.items()},
+    "sound": {k: "sound" for k in SOUND},
+}
 
 _md = capstone.Cs(capstone.CS_ARCH_M68K, capstone.CS_MODE_BIG_ENDIAN | capstone.CS_MODE_M68K_000)
 _md.detail = True
@@ -550,39 +1112,72 @@ def _pieces(new):
     return (new,) if isinstance(new, str) else tuple(new)
 
 
-def new_bytes(new, text):
+def _piece_len(p):
+    return p.n if isinstance(p, Orig) else 4 if isinstance(p, (Addr, Sym)) else len(p) // 2
+
+
+def new_bytes(new, text, addr=None, sym=None):
     """A code table's new bytes: its hex pieces, its Orig pieces copied from `text` (the user's
-    program, base 0)."""
+    program, base 0); an Addr piece as addr(orig), a Sym piece as sym(name) (4 bytes each)."""
     out = b""
     for p in _pieces(new):
         if isinstance(p, Orig):
             if p.at < 0 or p.n <= 0 or p.at + p.n > len(text):
                 raise LinkError("Orig($%X, %d) is not inside the text" % (p.at, p.n))
             out += bytes(text[p.at:p.at + p.n])
+        elif isinstance(p, (Addr, Sym)):
+            f = addr if isinstance(p, Addr) else sym
+            if f is None:
+                raise LinkError("%r: no address for it here" % (p,))
+            out += struct.pack(">I", f(p[0]) & 0xFFFFFFFF)
         else:
             out += bytes.fromhex(p)
     return out
 
 
-def digest_sites(table, kind):
+def insn_size(img, at):
+    """The size of the instruction at `at` in `img` (capstone), or LinkError."""
+    i = next(_md.disasm(bytes(img[at:at + 10]), at), None)
+    if i is None:
+        raise LinkError("no instruction at $%X" % at)
+    return i.size
+
+
+def witness_reloc(img, relocs, at, offset):
+    """True when the instruction at `at` holds a relocation whose value is `offset` (base-0)."""
+    n = insn_size(img, at)
+    return any(r in relocs and struct.unpack_from(">I", img, r)[0] == offset
+               for r in range(at + 2, at + n - 3))
+
+
+def digest_sites(table, kind, stubs=None, img=None):
     """{at: size} a table's digest covers: its edit sites and its Orig pieces' sources (one entry
-    per address: a source at a site's own address is covered by the larger of the two)."""
+    per address: a source at a site's own address is covered by the larger of the two); `stubs`
+    (BUILD_STUBS) adds its Orig pieces' sources. shim_entries: each entry's 6 bytes; shim_vars:
+    each witness instruction (its size decoded from `img`)."""
     sites = {}
+    if kind == "shim_entries":
+        return {v[0]: v[2] if len(v) > 2 else 6 for v in table.values()}
+    if kind == "shim_vars":
+        return {v[3]: insn_size(img, v[3]) for v in table.values()}
+    if kind == "sound":
+        return {table[k][1]: insn_size(img, table[k][1]) for k in SOUND_TABLES if k in table}
 
     def add(at, n):
         sites[at] = max(sites.get(at, 0), n)
+
+    def size(new):
+        for p in _pieces(new):
+            if isinstance(p, Orig):
+                add(p.at, p.n)
+        return sum(_piece_len(p) for p in _pieces(new))
     for at, v in table.items():
         if kind in HOOK_KINDS:
             add(at, v[0])
             continue
-        n = 0
-        for p in _pieces(v[0]):
-            if isinstance(p, Orig):
-                add(p.at, p.n)
-                n += p.n
-            else:
-                n += len(p) // 2
-        add(at, n)
+        add(at, size(v[0]))
+    for v in (stubs or {}).values():
+        size(v[0])
     return sites
 
 
@@ -626,8 +1221,22 @@ def split_ours(new, text, minimum=3):
 
 
 def table_digests(img, tables):
-    """{kind: site_digest} of `tables` ({kind: table}) over the program `img`."""
-    return {kind: site_digest(digest_sites(t, kind), img) for kind, t in tables.items()}
+    """{kind: site_digest} of `tables` ({kind: table}) over the program `img` (build_code's with
+    BUILD_STUBS' Orig sources)."""
+    return {kind: site_digest(digest_sites(t, kind, BUILD_STUBS if kind == "build_code" else None,
+                                           img), img) for kind, t in tables.items()}
+
+
+# Pointer words whose target the code only uses with a displacement that lands in another object:
+# {pointer word: (that object's address, the displacement back to the target, why)}. The word maps
+# to the object's Neo Geo address plus the displacement, so target + displacement lands in it there
+# too (layout places the sentinel's own bytes apart: untouched, ROM). v1.10 Plan 2 Task 4: the
+# tripwire caught ALLOC's tail->next store landing in ROM.
+POINTER_BIAS = {
+    0x404E: (0x4D33C, -0x1E, "the object list's tail starts at the sentinel $4D31E ($404C: move.l "
+             "#$4D31E,$5931E), whose next field (+$1E) is the head $4D33C: ALLOC ($40F4) and FREE "
+             "($414E) write tail->next, nothing touches the sentinel's other bytes"),
+}
 
 
 class Mapper:
@@ -801,18 +1410,53 @@ def iosh_image(clusters, io_final):
     return bytes(img)
 
 
-# Instructions that can run once main resumes: the same set tools/layout.py places by.
-reachable = layout._reachable_after_resume
+DOS_OPEN = 0xFF3D
+
+
+def reachable(img, meta, snap, mem, inv):
+    """Instructions that can run once main resumes: the same set tools/layout.py places by (the
+    port's walk, its cuts never entered)."""
+    return layout._reachable_after_resume(img, meta, snap, mem, inv, stop=tuple(layout.CUTS),
+                                          port=True)
+
+
+def build_text(img, build_code, text):
+    """The text as BUILD_CODE's patches make it, base 0 (for the port's walk): each site's new
+    bytes, an Addr piece as its original offset; a site with a Sym piece (a jump to a build stub)
+    keeps its bytes, as the stub runs them and jumps back (DEBRIS_STUB: its refused branch calls
+    the random routine, which the spawner's own bytes after it call too)."""
+    out = bytearray(img[:text])
+    for at, (new, _) in build_code.items():
+        if any(isinstance(p, Sym) for p in _pieces(new)):
+            continue
+        b = new_bytes(new, img, addr=lambda t: t)
+        out[at:at + len(b)] = b
+    return bytes(out) + bytes(img[text:])
+
+
+def reachable_patched(img, meta, snap, mem, inv, build_code):
+    """Instructions that can run once main resumes in the text the build patches make
+    (build_text): layout's port walk over it, never entering an illegal instruction (a trap:
+    exit's cuts)."""
+    patched = build_text(img, build_code, meta["text"])
+    stop = {at for at in build_code
+            if struct.unpack_from(">H", patched, at)[0] == ILLEGAL}
+    return layout._reachable_after_resume(patched, meta, snap, mem, inv, stop=tuple(sorted(stop)),
+                                          port=True)
 
 
 def files_after_resume(img, meta, snap, mem, inv, game_dir):
     """[(NAME, bytes)]: the files named by strings that code reachable after the resume point
     references (lea/pea/move.l # operands), resolved on the disk as Human68k would (relative to
-    A:\\GAME). NAME is the path relative to GAME, upper case, backslashes."""
+    the game folder); none when no DOS _OPEN is reachable (v1.10: the saves are cut). NAME is the
+    path relative to the game folder, upper case, backslashes."""
     import x68k_hle
     out = {}
     text = meta["text"]
-    for pc in sorted(reachable(img, meta, snap, mem, inv)):
+    reach = reachable(img, meta, snap, mem, inv)
+    if not any(e["call"] == DOS_OPEN and e["at"] in reach for e in inv.get("dos", ())):
+        return []
+    for pc in sorted(reach):
         ins = _dis(img[pc:pc + 10], pc)
         if not ins or ins[0].mnemonic.split(".")[0] not in ("lea", "pea", "move", "movea"):
             continue
@@ -833,7 +1477,7 @@ def files_after_resume(img, meta, snap, mem, inv, game_dir):
 
 
 def game_file(game_dir, name):
-    """The bytes of GAME file `name` (a Human68k path relative to A:\\GAME, any case)."""
+    """The bytes of the game folder's file `name` (a Human68k path relative to it, any case)."""
     import x68k_hle
     path = x68k_hle.resolve(game_dir, name.encode("ascii"))
     if path is None:
@@ -860,38 +1504,134 @@ def romfiles_bin(files, at):
     return bytes(out + blob)
 
 
-def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_dir=None,
+def in_game_text(at, n, text, xsp_text):
+    """[at, at + n) lies in the text and outside XSP's code (dead on the Neo Geo)."""
+    return 0 <= at and at + n <= text and not (at < xsp_text[1] and xsp_text[0] < at + n)
+
+
+def parse_groups(arg):
+    """--groups "a,b" -> ("a", "b"); a name not in GROUPS fails."""
+    out = tuple(g.strip() for g in arg.split(",") if g.strip())
+    bad = [g for g in out if g not in GROUPS]
+    if bad:
+        raise LinkError("unknown hook group(s) %s (GROUPS: %s)" % (", ".join(bad),
+                                                                   ", ".join(GROUPS)))
+    return out
+
+
+def ram_runs(image, dest, gap=RAM_RUN_GAP, keep=None):
+    """The RAM image `image` (placed at `dest`) as runs: (blob, [(address, size)]). Zero spans of
+    `gap` bytes or more are left out; each run starts at an even offset and has an even size. The
+    blob: count.w, then address.l, size.l per run, then the runs' bytes one after the other.
+    `keep` (lo, hi): addresses, both even, inside the image: those bytes are cut out of the runs
+    around them and placed last, a run of their own, whole (v1.10 Plan 5 Task 8: the score table,
+    which a kept ranking's resume leaves out of its clear and its copy)."""
+    k0 = k1 = None
+    if keep is not None:
+        k0, k1 = keep[0] - dest, keep[1] - dest
+        if k0 & 1 or k1 & 1 or not 0 <= k0 < k1 <= len(image):
+            raise LinkError("the kept range $%X-$%X: not even, or not inside the RAM image" % keep)
+    runs = []
+    for i, b in enumerate(image):
+        if not b or (k0 is not None and k0 <= i < k1):
+            continue
+        if runs and i - runs[-1][1] < gap and not (k0 is not None and runs[-1][1] <= k0 <= i):
+            runs[-1][1] = i + 1
+        else:
+            runs.append([i, i + 1])
+    if k0 is not None:
+        runs.append([k0, k1])
+    out, head, data = [], [], b""
+    for lo, hi in runs:
+        lo, hi = lo & ~1, hi + (hi & 1)
+        out.append((dest + lo, hi - lo))
+        head.append(struct.pack(">II", dest + lo, hi - lo))
+        data += bytes(image[lo:hi]).ljust(hi - lo, b"\0")
+    if len(out) > 0xFFFF:
+        raise LinkError("%d RAM image runs: more than a count word holds" % len(out))
+    return struct.pack(">H", len(out)) + b"".join(head) + data, out
+
+
+def link(img, meta, snap, mem, below, lay, inv, xsp_text=XSP_TEXT, game_dir=None,
          io_ptr_shadow=None, io_redirect=None, bgtext=None, shim_entries=None, shim_vars=None,
          io_code=None, sound=None, title_code=None, title_hooks=None, game_hooks=None,
-         game_code=None, digests=TABLE_SHA1):
+         game_code=None, digests=TABLE_SHA1, xsp_names=None, groups=(), tags=None,
+         v010_groups=V010_GROUPS, build_code=None, build_stubs=None, fixed=None):
     """Everything link.py produces, in memory (see the module docstring). The bytes come from
     the snapshot (memory.bin holds the text as the start-up left it); `img` (sz2.bin) is the
     program the tables' sites are checked in (`digests`: {kind: SHA1}, TABLE_SHA1's) and their
-    Orig pieces copied from."""
+    Orig pieces copied from. `groups`: the hook groups linked (GROUPS; none by default). A table
+    left None is the module's, its entries' groups GROUP_OF's; a table given takes its entries'
+    groups from `tags` ({kind: {key: group}}), an entry without one being core. `xsp_names`: the
+    names of the XSP entries XSP 1.99 has none for (v110.XSP_PORT_NAMES). `v010_groups`: the
+    groups refused (V010_GROUPS: their tables are still v0.10's). `build_code`, `build_stubs`:
+    the build's own patches (BUILD_CODE, BUILD_STUBS: core)."""
     text = meta["text"]
     if len(img) < text:
         raise LinkError("sz2.bin is shorter than its text")
     relocs = set(meta["relocs"])
+    xsp_names = v110.XSP_PORT_NAMES if xsp_names is None else xsp_names
+    on = set(parse_groups(",".join(groups))) | {"core"}
+    old = sorted(on & set(v010_groups))
+    if old:
+        raise LinkError("hook group(s) %s: the tables still hold v0.10's sites (V010_GROUPS); "
+                        "re-point them to v1.10 first" % ", ".join(old))
+    tags = {} if tags is None else tags
+    build_code = BUILD_CODE if build_code is None else build_code
+    build_stubs = BUILD_STUBS if build_stubs is None else build_stubs
     io_ptr_shadow = IO_PTR_SHADOW if io_ptr_shadow is None else io_ptr_shadow
     io_redirect = IO_REDIRECT if io_redirect is None else io_redirect
-    shim_entries = SHIM_ENTRIES if shim_entries is None else shim_entries
-    shim_vars = SHIM_VARS if shim_vars is None else shim_vars
-    io_code = IO_CODE if io_code is None else io_code
-    title_code = TITLE_CODE if title_code is None else title_code
-    title_hooks = TITLE_HOOKS if title_hooks is None else title_hooks
-    game_hooks = GAME_HOOKS if game_hooks is None else game_hooks
-    game_code = GAME_CODE if game_code is None else game_code
-    sound = SOUND if sound is None else sound
-    # the tables' sites hold the tested bytes (one SHA1 a table: see the module docstring)
-    tables = {"io_code": io_code, "title_code": title_code, "title_hook": title_hooks,
-              "game_hook": game_hooks, "game_code": game_code}
-    for kind, table in tables.items():
-        sites = digest_sites(table, kind)
+    # each hook table: (all its entries, the linked ones, {key: group})
+    tabs = {}
+    for kind, given, module in (
+            ("io_code", io_code, IO_CODE), ("title_code", title_code, TITLE_CODE),
+            ("title_hook", title_hooks, TITLE_HOOKS), ("game_hook", game_hooks, GAME_HOOKS),
+            ("game_code", game_code, GAME_CODE), ("shim_entries", shim_entries, SHIM_ENTRIES),
+            ("shim_vars", shim_vars, SHIM_VARS), ("sound", sound, SOUND)):
+        full, t = (module, GROUP_OF.get(kind, {})) if given is None else (given, tags.get(kind, {}))
+        tabs[kind] = (full, {k: v for k, v in full.items() if t.get(k, "core") in on}, t)
+
+    def grp(kind, key):
+        return tabs[kind][2].get(key, "core")
+    io_code, title_code, title_hooks, game_hooks, game_code, shim_entries, shim_vars, sound = (
+        tabs[k][1] for k in ("io_code", "title_code", "title_hook", "game_hook", "game_code",
+                             "shim_entries", "shim_vars", "sound"))
+    # the tables' sites hold the tested bytes (one SHA1 a table: see the module docstring); a
+    # table none of whose entries is linked (its groups off) is not checked, one with any linked
+    # entry is checked whole
+    for kind in ("io_code", "title_code", "title_hook", "game_hook", "game_code", "shim_entries",
+                 "shim_vars", "sound"):
+        table, linked, _ = tabs[kind]
+        if table and not linked:
+            continue
+        if kind == "sound" and not table:
+            continue                            # (no sound given: nothing to check)
+        sites = digest_sites(table, kind, img=img)
         got, want = site_digest(sites, img), digests.get(kind)
         if got != want:
             raise LinkError("%s: the bytes at its %d sites are not the tested ones (SHA1 %s, "
                             "expected %s): a site or size changed, or not this disk" % (
                                 kind, len(sites), got, want))
+        if kind == "shim_vars":
+            for name, v in sorted(table.items()):
+                if not witness_reloc(img, relocs, v[3], v[0]):
+                    raise LinkError("shim_vars: %s's witness $%X holds no relocation to $%X" % (
+                        name, v[3], v[0]))
+        if kind == "sound":
+            for name in SOUND_TABLES:
+                off, wit = table[name]
+                if not witness_reloc(img, relocs, wit, off):
+                    raise LinkError("sound: %s's witness $%X holds no relocation to $%X" % (
+                        name, wit, off))
+    sites = digest_sites(build_code, "build_code", build_stubs)
+    got, want = site_digest(sites, img), digests.get("build_code")
+    if got != want:
+        raise LinkError("build_code: the bytes at its %d sites are not the tested ones (SHA1 %s, "
+                        "expected %s): a site or size changed, or not this disk" % (
+                            len(sites), got, want))
+    for k, why in sorted(lay.get("cuts", {}).get("functions", {}).items()):
+        if int(k.lstrip("$"), 16) not in build_code:
+            raise LinkError("layout's cut %s (%s): no build_code site at its entry" % (k, why))
     prog = bytes(img[:text])
     mp = Mapper(lay)
     if lay["game_rom"] != GAME_ROM:
@@ -1000,25 +1740,47 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
                 kind, at, old.hex(), prog[at:at + n].hex()))
         return old
 
-    # --- XSP C entries (first: relocation words under them are superseded)
-    xsp_entries = snap["xsp_entries"]
-    xsp_bytes = set()
-    for name, a in xsp_entries.items():
-        ok = inv.get("xsp", {}).get(name) == a or \
-            inv.get("xsp_unmatched", {}).get(name, {}).get("best", {}).get("at") == a
-        if not ok:
-            raise LinkError("XSP entry %s at $%X: no inventory xsp/xsp_unmatched entry" % (name, a))
+    # --- XSP entries (first: relocation words under them are superseded)
+    # snapshot.json's {"$2C9FE": {name, conv}}, each the same as inventory.json's xsp_entries
+    # entry; an entry XSP 1.99 has no name for takes the port's (xsp_names)
+    inv_xsp = {e["at"]: e for e in inv.get("xsp_entries", ())}
+    xsp_entries, xsp_bytes = {}, set()
+    for key, e in snap["xsp_entries"].items():
+        a = int(key.lstrip("$"), 16)
+        ie = inv_xsp.get(a)
+        if ie is None or (ie["name"], ie["conv"]) != (e["name"], e["conv"]):
+            raise LinkError("XSP entry $%X (%s, %s): not inventory.json's xsp_entries entry" % (
+                a, e["name"], e["conv"]))
+        if not xsp_text[0] <= a < xsp_text[1]:
+            raise LinkError("XSP entry $%X is not in XSP's code" % a)
+        name = e["name"] or xsp_names.get(a)
+        if not name:
+            raise LinkError("XSP entry $%X has no name (XSP 1.99's none, the port's none)" % a)
+        if name in xsp_entries:
+            raise LinkError("XSP entries $%X and $%X are both %s" % (xsp_entries[name], a, name))
+        xsp_entries[name] = a
         xsp_bytes |= set(range(a, a + 6))
+    if set(inv_xsp) != set(xsp_entries.values()):
+        raise LinkError("inventory.json's XSP entries %s are not in the snapshot" % ", ".join(
+            "$%X" % a for a in sorted(set(inv_xsp) - set(xsp_entries.values()))))
     order = sorted(xsp_entries, key=lambda n: xsp_entries[n])
-    sorder = sorted(shim_entries, key=lambda n: shim_entries[n])
+    # an entry the next one follows by less than 6 bytes (xobj_set_st runs into xobj_set 4 bytes
+    # on) takes jmp abs.w (4 bytes: the slots are abs.w reachable), the others jmp abs.l
+    jmp_size = {}
+    for name, nxt in zip(order, order[1:] + [None]):
+        gap = xsp_entries[nxt] - xsp_entries[name] if nxt else 6
+        if gap < 4:
+            raise LinkError("XSP entries %s and %s are %d bytes apart" % (name, nxt, gap))
+        jmp_size[name] = 6 if gap >= 6 else 4
+    sorder = sorted(shim_entries, key=lambda n: shim_entries[n][0])
     hooks = sorted(title_hooks.items())
     labels = sorted({v[1] for v in title_hooks.values()})      # one slot per label
-    if XSP_JT + 6 * (len(order) + len(sorder) + len(labels)) > min(IO_CONST_SET, IO_CONST_CLR):
-        raise LinkError("%d XSP entries, %d shim entries and %d hooks do not fit the jump table" % (
-            len(order), len(sorder), len(labels)))
+    if len(order) + len(sorder) + len(labels) > XSP_JT_SLOTS:
+        raise LinkError("%d XSP entries, %d shim entries and %d hooks do not fit the jump table "
+                        "(%d slots)" % (len(order), len(sorder), len(labels), XSP_JT_SLOTS))
     for name in sorder:
-        a = shim_entries[name]
-        if not xsp_text_end <= a < text:
+        a = shim_entries[name][0]
+        if not in_game_text(a, 6, text, xsp_text):
             raise LinkError("shim entry %s at $%X is not in the game's text" % (name, a))
         if xsp_bytes & set(range(a, a + 6)):
             raise LinkError("shim entry %s at $%X overlaps an XSP entry" % (name, a))
@@ -1026,32 +1788,35 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
     xsp_jt, xsp_addr, shim_jt, shim_addr = {}, {}, {}, {}
     for k, (kind, name) in enumerate([("xsp_entry", n) for n in order] +
                                      [("shim_entry", n) for n in sorder]):
-        a = xsp_entries[name] if kind == "xsp_entry" else shim_entries[name]
+        a = xsp_entries[name] if kind == "xsp_entry" else shim_entries[name][0]
+        n = jmp_size[name] if kind == "xsp_entry" else 6
         slot = XSP_JT + 6 * k
-        loc = where_of(a, 6)
+        loc = where_of(a, n)
         if loc is None or loc[0] != "game" or a >= text:
             raise LinkError("%s %s at $%X is not in the text in ROM" % (kind, name, a))
         wh, buf, off, addr = loc
-        old = bytes(buf[off:off + 6])
-        buf[off:off + 6] = struct.pack(">HI", JMP_L, slot)
-        touch(wh, off, 6, kind)
+        old = bytes(buf[off:off + n])
+        buf[off:off + n] = struct.pack(">HI", JMP_L, slot) if n == 6 else \
+            struct.pack(">HH", JMP_W, slot)
+        touch(wh, off, n, kind)
         if kind == "xsp_entry":
             xsp_jt[name], xsp_addr[name] = slot, addr
-            new, meaning = "jmp $%X (XSPJT_%s)" % (slot, name), \
-                "XSP C entry %s -> the shim's jump table" % name
+            new, meaning = "jmp $%X%s (XSPJT_%s)" % (slot, "" if n == 6 else ".w", name), \
+                "XSP entry %s -> the shim's jump table" % name
         else:
             shim_jt[name], shim_addr[name] = slot, addr
             new, meaning = "jmp $%X (SHIMJT_%s)" % (slot, name), \
                 "game routine $%X -> the shim's Shim_%s (jump table)" % (a, name)
-        patches.append({"kind": kind, "where": wh, "orig": a, "addr": addr, "words": 3,
-                        "old": old.hex(), "new": new, "meaning": meaning})
+        patches.append({"kind": kind, "where": wh, "orig": a, "addr": addr, "words": n // 2,
+                        "old": old.hex(), "new": new, "meaning": meaning,
+                        "group": "core" if kind == "xsp_entry" else grp("shim_entries", name)})
     hook_jt, hook_addr = {}, {}
     hook_words = sorted(relocs | set(snap["pointers"]) | set(snap.get("pointers_below_base", ())))
     for at, (n, label, why) in hooks:
         slot = XSP_JT + 6 * (len(order) + len(sorder) + labels.index(label))
         if n != 4:
             raise LinkError("title_hook $%X: %d bytes, not 4 (jsr abs.w)" % (at, n))
-        if not xsp_text_end <= at or at + 4 > text:
+        if not in_game_text(at, 4, text, xsp_text):
             raise LinkError("title_hook $%X is not in the game's text" % at)
         if any(w < at + 4 and w + 4 > at for w in hook_words):
             raise LinkError("title_hook $%X: a relocation or pointer word lies under it" % at)
@@ -1067,7 +1832,7 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         patches.append({"kind": "title_hook", "where": wh, "at": at, "orig": at, "addr": addr,
                         "words": 2, "old": old.hex(),
                         "new": "jsr $%X.w (HOOKJT_%s: jmp %s)" % (slot, label, label),
-                        "meaning": why})
+                        "meaning": why, "group": grp("title_hook", at)})
     # --- the game's hooks (GAME_HOOKS): 4-byte sites through their own jump table at GHOOK_JT,
     # 6-byte sites calling their label directly (game.asm assembles the jsr)
     ghooks = sorted(game_hooks.items())
@@ -1079,7 +1844,7 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
     for at, (n, label, why) in ghooks:
         if n not in (4, 6):
             raise LinkError("game_hook $%X: %d bytes, not 4 (jsr abs.w) or 6 (jsr abs.l)" % (at, n))
-        if not xsp_text_end <= at or at + n > text:
+        if not in_game_text(at, n, text, xsp_text):
             raise LinkError("game_hook $%X is not in the game's text" % at)
         under = [w for w in hook_words if w < at + n and w + 4 > at]
         if n == 4 and under:
@@ -1095,8 +1860,9 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         wh, buf, off, addr = loc
         old = site_old("game_hook", at, n, buf, off)
         ins = _dis(old, at)
-        if _sizes(old, at) != [n]:
-            raise LinkError("game_hook $%X: %s is not one instruction" % (at, old.hex()))
+        if (_sizes(old, at) != [n]) if n == 6 else (sum(_sizes(old, at)) != n):
+            raise LinkError("game_hook $%X: %s is not %s" % (
+                at, old.hex(), "one instruction" if n == 6 else "whole instructions"))
         op = struct.unpack_from(">H", old)[0]
         if n == 6 and not (op == JSR_L or (op >> 12 in (1, 2, 3) and op & 0x3F == 0x39)):
             raise LinkError("game_hook $%X: %s %s is not jsr abs.l or a move from abs.l" % (
@@ -1114,13 +1880,14 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         touch(wh, off, n, "game_hook")
         ghook_addr.setdefault(label, []).append(addr)
         patches.append({"kind": "game_hook", "where": wh, "at": at, "orig": at, "addr": addr,
-                        "words": n // 2, "old": old.hex(), "new": new, "meaning": why})
+                        "words": n // 2, "old": old.hex(), "new": new, "meaning": why,
+                        "group": grp("game_hook", at)})
     for at, (new, why) in sorted(game_code.items()):
         new = new_bytes(new, prog)
         n = len(new)
         if not n or n & 1:
             raise LinkError("game_code $%X: %d bytes, not whole words" % (at, n))
-        if not xsp_text_end <= at or at + n > text:
+        if not in_game_text(at, n, text, xsp_text):
             raise LinkError("game_code $%X is not in the game's text" % at)
         under = [w for w in hook_words if w < at + n and w + 4 > at]
         if any(w < at or w + 4 > at + n or w not in relocs for w in under):
@@ -1140,12 +1907,68 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         text_new = "; ".join("%s %s" % (i.mnemonic, i.op_str) if i.op_str else i.mnemonic
                              for i in _md.disasm(new, at))
         patches.append({"kind": "game_code", "where": wh, "at": at, "orig": at, "addr": addr,
-                        "words": n // 2, "old": old.hex(), "new": text_new, "meaning": why})
+                        "words": n // 2, "old": old.hex(), "new": text_new, "meaning": why,
+                        "group": grp("game_code", at)})
+
+    # --- the build's own patches (BUILD_CODE): whole instructions; a relocation word the edit
+    # changes is superseded, one it keeps (an Orig piece of the same bytes) is rewritten as usual;
+    # a Sym piece (a stub's address) is filled once the stubs are placed (below)
+    def addr_of(t):
+        try:
+            a, info = mp.map(t)
+        except LinkError as e:
+            raise LinkError("build_code: Addr($%X): %s" % (t, e))
+        if info["home"] not in ("rom", "ram"):
+            raise LinkError("build_code: Addr($%X) is in a %s object: no address" % (
+                t, info["home"]))
+        return a
+    build_fix, build_pat = [], []          # (game offset, stub name) per Sym piece; the patches
+    for at in sorted(build_code):
+        pieces = _pieces(build_code[at][0])
+        for piece in pieces:
+            if isinstance(piece, Sym) and piece.name not in build_stubs:
+                raise LinkError("build_code $%X: no stub %s (BUILD_STUBS)" % (at, piece.name))
+        new = new_bytes(pieces, prog, addr=addr_of, sym=lambda name: 0)
+        n = len(new)
+        if not n or n & 1:
+            raise LinkError("build_code $%X: %d bytes, not whole words" % (at, n))
+        if not in_game_text(at, n, text, xsp_text):
+            raise LinkError("build_code $%X is not in the game's text" % at)
+        under = [w for w in hook_words if w < at + n and w + 4 > at]
+        if any(w < at or w + 4 > at + n or w not in relocs for w in under):
+            raise LinkError("build_code $%X: a word lies under it that is not a relocation word "
+                            "inside it" % at)
+        loc = where_of(at, n)
+        if loc is None or loc[0] != "game":
+            raise LinkError("build_code $%X is not in ROM" % at)
+        wh, buf, off, addr = loc
+        old = site_old("build_code", at, n, buf, off)
+        for b in (old, new):
+            if sum(_sizes(b, at)) != n:
+                raise LinkError("build_code $%X: %s is not whole instructions" % (at, b.hex()))
+        keep = set()                          # the bytes of the relocation words it keeps
+        for w in under:
+            if new[w - at:w - at + 4] == old[w - at:w - at + 4]:
+                keep |= set(range(w - at, w - at + 4))
+            else:
+                xsp_bytes |= set(range(w, w + 4))     # superseded
+        buf[off:off + n] = new
+        for k in range(n):
+            if k not in keep:
+                touch(wh, off + k, 1, "build_code")
+        k = 0
+        for piece in pieces:
+            if isinstance(piece, Sym):
+                build_fix.append((off + k, piece.name))
+            k += _piece_len(piece)
+        build_pat.append({"kind": "build_code", "where": wh, "at": at, "orig": at, "addr": addr,
+                          "words": n // 2, "old": old.hex(), "new": None,
+                          "meaning": build_code[at][1], "group": "core"})
+        patches.append(build_pat[-1])
 
     gvars = {}
     for name, v in sorted(shim_vars.items()):
-        off, writes = v[:2]
-        size = v[2] if len(v) > 2 else 1
+        off, writes, size = v[:3]
         try:
             new, info = mp.map(off)
         except LinkError as e:
@@ -1168,7 +1991,7 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
             n = len(new)
             if not n or n & 1:
                 raise LinkError("%s $%X: %d bytes, not whole words" % (kind, at, n))
-            if not xsp_text_end <= at or at + n > text:
+            if not in_game_text(at, n, text, xsp_text):
                 raise LinkError("%s $%X is not in the game's text" % (kind, at))
             if any(w < at + n and w + 4 > at for w in words):
                 raise LinkError("%s $%X: a relocation or pointer word lies under it" % (kind, at))
@@ -1182,7 +2005,8 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
             text_new = "; ".join("%s %s" % (i.mnemonic, i.op_str) if i.op_str else i.mnemonic
                                  for i in _md.disasm(new, at))
             patches.append({"kind": kind, "where": wh, "at": at, "orig": at, "addr": addr,
-                            "words": n // 2, "old": old.hex(), "new": text_new, "meaning": why})
+                            "words": n // 2, "old": old.hex(), "new": text_new, "meaning": why,
+                            "group": grp(kind, at)})
 
     # --- relocation words and snapshot pointers
     tags = {int(k): v for k, v in snap.get("pointer_tags", {}).items()}
@@ -1202,7 +2026,16 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         if w not in tags and raw != t & 0xFFFFFFFF:
             raise LinkError("pointer word %s holds $%08X (top byte not a sign)" % (_h(w), raw))
         try:
-            new, info = mp.map(t, w)
+            if w in POINTER_BIAS:
+                anchor, disp, _why = POINTER_BIAS[w]
+                if t != anchor + disp:
+                    raise LinkError("holds %s, not %s %+d (POINTER_BIAS)" % (_h(t), _h(anchor),
+                                                                            disp))
+                new, info = mp.map(anchor)
+                new += disp
+                info = dict(info, how="biased (%+d) to" % disp)
+            else:
+                new, info = mp.map(t, w)
         except LinkError as e:
             raise LinkError("pointer word %s: %s" % (_h(w), e))
         if w in tags:
@@ -1227,7 +2060,9 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
     # --- I/O operands (game and library code): absolute long operands only. Sites that reach
     # I/O through a register (inventory's register tracking) have nothing to fold here: listed.
     sites, io_sizes, io_register = [], {}, []
-    for at in sorted({e["at"] for e in inv.get("io", ()) if e["at"] >= xsp_text_end}):
+    def outside_xsp(at):
+        return not xsp_text[0] <= at < xsp_text[1]
+    for at in sorted({e["at"] for e in inv.get("io", ()) if outside_xsp(e["at"])}):
         if at >= text:
             raise LinkError("I/O site $%X outside the text" % at)
         found, itext, n = io_operands(game[at:at + 10], at)
@@ -1244,21 +2079,30 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
     if unknown:
         raise LinkError("I/O redirect sites %s: no absolute I/O operand there" % ", ".join(
             "$%X" % a for a in sorted(unknown)))
+    def io_new(at, v, itext):
+        """The value an I/O operand becomes and what it means."""
+        if at in io_redirect:
+            return io_redirect[at], "%s: $%X -> redirected to $%X (a constant byte: " \
+                "IO_REDIRECT)" % (itext, v, io_redirect[at])
+        return fold[v], "%s: $%X -> I/O shadow" % (itext, v)
+    # a PC-relative site's I/O operands are folded in its stub (below), not in place
+    pcrel_io = {}
+    pcrel_at = {f["at"] for f in lay.get("pcrel_fixups", ())}
     for at, found, itext in sites:
+        if at in pcrel_at:
+            pcrel_io[at] = (found, itext)
+            continue
         for k, v in found:
             loc = where_of(at + k, 4)
             if loc is None or loc[0] != "game":
                 raise LinkError("I/O site $%X is not in ROM" % at)
             wh, buf, off, addr = loc
-            new, meaning = fold[v], "%s: $%X -> I/O shadow" % (itext, v)
-            if at in io_redirect:
-                new = io_redirect[at]
-                meaning = "%s: $%X -> redirected to $%X (%s)" % (itext, v, new, IO_REDIRECT_WHY)
+            new, meaning = io_new(at, v, itext)
             struct.pack_into(">I", buf, off, new)
             touch(wh, off, 4, "io")
             patches.append({"kind": "io", "where": wh, "at": at, "orig": at + k, "addr": addr,
                             "words": 2, "old": v, "new": new, "meaning": meaning})
-    io_ptr = [e for e in inv.get("io_ptr", ()) if e["at"] >= xsp_text_end]
+    io_ptr = [e for e in inv.get("io_ptr", ()) if outside_xsp(e["at"])]
     by_site = {e["at"]: e for e in io_ptr}
     for at in sorted(io_ptr_shadow):
         e = by_site.get(at)
@@ -1289,12 +2133,22 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         new, info = mp.map(f["target"])
         if f.get("addr") is not None and new != f["addr"] + (f["target"] - f["object"]):
             raise LinkError("PC-relative site $%X: layout and link disagree" % at)
-        insn = bytes(mem[at:at + n])
-        stub = pcrel_stub(insn, new)
+        insn = bytearray(mem[at:at + n])
+        found, itext = pcrel_io.get(at, ((), ""))
+        io_in_stub = []
+        for k, v in found:            # its I/O operands (past the d16): folded in the stub
+            io_in_stub.append((k, v) + io_new(at, v, itext))
+            struct.pack_into(">I", insn, k, io_in_stub[-1][2])
+        stub = pcrel_stub(bytes(insn), new)
         if stub not in stub_at:
             stub_at[stub] = PCREL_STUBS + len(stubs)
             stubs += stub
         s = stub_at[stub]
+        for k, v, io_val, meaning in io_in_stub:      # the stub: op, abs.l, then insn[4:]
+            patches.append({"kind": "io", "where": "stubs", "at": at, "orig": at + k,
+                            "addr": s + k + 2, "words": 2, "old": v, "new": io_val,
+                            "meaning": meaning + " (in the PC-relative site's stub)"})
+        insn = bytes(mem[at:at + n])
         loc = where_of(at, n)
         if loc is None or loc[0] != "game":
             raise LinkError("PC-relative site $%X is not in ROM" % at)
@@ -1306,8 +2160,35 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
                         "new": "jsr $%X.w" % s + " + nop" * ((n - 4) // 2),
                         "meaning": "stub at $%X reads $%X (%s %s)" % (
                             s, new, info["home"], _h(info["object"]))})
+    # --- the build's stubs (BUILD_STUBS) after the PC-relative ones; BUILD_CODE's Sym pieces
+    build_stub_at = {}
+    for name in sorted(build_stubs):
+        build_stub_at[name] = PCREL_STUBS + len(stubs)
+        stubs += new_bytes(build_stubs[name][0], prog, addr=addr_of)
+        if len(stubs) & 1:
+            raise LinkError("build stub %s: an odd size" % name)
     if len(stubs) > PCREL_STUBS_SIZE:
-        raise LinkError("PC-relative stubs: %d bytes, %d reserved" % (len(stubs), PCREL_STUBS_SIZE))
+        raise LinkError("PC-relative and build stubs: %d bytes, %d reserved" % (
+            len(stubs), PCREL_STUBS_SIZE))
+    for off, name in build_fix:
+        struct.pack_into(">I", game, off, build_stub_at[name])
+    build_new = {}
+    for p in build_pat:
+        off, n = p["addr"] - GAME_ROM, 2 * p["words"]
+        build_new[p["at"]] = bytes(game[off:off + n])
+        p["new"] = "; ".join("%s %s" % (i.mnemonic, i.op_str) if i.op_str else i.mnemonic
+                             for i in _md.disasm(build_new[p["at"]], p["at"]))
+    # every instruction layout lists as writing a dropped object (or a ROM one) is under a site
+    # or cannot run once main resumes in the patched text
+    dw = lay.get("dropped_writers")
+    if dw:
+        reach = reachable_patched(img, meta, snap, mem, inv, build_code)
+        sites = [(p["at"], p["at"] + 2 * p["words"]) for p in build_pat]
+        live = ["%s $%X" % (g, w["at"]) for g, e in sorted(dw.items()) for w in e["writers"]
+                if w["at"] in reach and not any(lo <= w["at"] < hi for lo, hi in sites)]
+        if live:
+            raise LinkError("dropped objects' writers still reachable, not patched: %s" %
+                            ", ".join(live))
 
     # --- registers and the resume point
     regs = {}
@@ -1334,12 +2215,40 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         xsp_args = {}
     for c in sorted(snap.get("xsp_calls", ()), key=lambda c: c["seq"]):
         kinds = dict(xsp_args.get(c["name"], ()))
-        if c["name"] in ("xsp_on", "xsp_off"):
-            xsp_init["xsp_on"] = 1 if c["name"] == "xsp_on" else 0
+        name = c["name"]
+        if name.startswith("$"):                     # an entry XSP 1.99 has no name for
+            name = xsp_names.get(int(name[1:], 16))
+            if not name:
+                raise LinkError("XSP call to %s: no name (xsp_names)" % c["name"])
+        if name in ("xsp_on", "xsp_off"):
+            xsp_init["xsp_on"] = 1 if name == "xsp_on" else 0
         for an, v in (c.get("args") or {}).items():
             if kinds.get(an) == "ptr":
                 v = mp.map(v)[0]
-            xsp_init["%s_%s" % (c["name"], an)] = v & 0xFFFFFFFF
+            xsp_init["%s_%s" % (name, an)] = v & 0xFFFFFFFF
+
+    # --- ROM tables kept at their offsets (layout.json rom_tables, layout.ROM_TABLES): each RAM
+    # piece's slot in the table's ROM block gets the piece's bytes as the RAM image holds them (the
+    # snapshot's, relocated), so an index into the table reads there what it read at the resume
+    rom_shadows = []
+    for t in lay.get("rom_tables", ()):
+        for sh in t["shadows"]:
+            o = mp.object_at(sh["start"])
+            if o is None or o["home"] != "ram" or o["addr"] != sh["ram"] or \
+                    o["size"] != sh["size"]:
+                raise LinkError("ROM table %s: shadow %s is not the RAM object" % (
+                    _h(t["lo"]), _h(sh["start"])))
+            if not t["addr"] <= sh["rom"] < sh["rom"] + sh["size"] <= t["addr"] + t["hi"] - t["lo"]:
+                raise LinkError("ROM table %s: slot $%X outside its block" % (_h(t["lo"]),
+                                                                            sh["rom"]))
+            off, roff = sh["rom"] - GAME_ROM, sh["ram"] - RAM_LO
+            if game[off:off + sh["size"]] != b"\xFF" * sh["size"]:
+                raise LinkError("ROM table %s: slot $%X already written" % (_h(t["lo"]),
+                                                                          sh["rom"]))
+            game[off:off + sh["size"]] = ramimage[roff:roff + sh["size"]]
+            touch("game", off, sh["size"], "rom shadow")
+            rom_shadows.append({"table": t["lo"], "start": sh["start"], "size": sh["size"],
+                                "rom": sh["rom"], "ram": sh["ram"]})
 
     files = files_after_resume(img, meta, snap, mem, inv, game_dir) if game_dir else []
 
@@ -1347,7 +2256,21 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
     regs_at = linkdata
     stack_at = regs_at + 4 * len(REGS)
     ram_at = _even(stack_at + len(stack))
-    iosh_at = _even(ram_at + len(ramimage))
+    # (v1.10 Plan 5 Task 8) the score table a run of its own, the last: a kept ranking's resume
+    # leaves it out of its clear and its copy (resume.asm Shim_Resume); none where the layout has no
+    # object at v110.SCORE_TABLE (the synthetic tests)
+    score_keep, keep = None, None
+    o = mp.object_at(v110.SCORE_TABLE[0])
+    if o is not None:
+        size = v110.SCORE_TABLE[1] - v110.SCORE_TABLE[0]
+        if (o["home"], o["start"], o["size"]) != ("ram", v110.SCORE_TABLE[0], size):
+            raise LinkError("the score table $%X: not a RAM object of its own (%d bytes)" % (
+                v110.SCORE_TABLE[0], size))
+        keep = (o["addr"], o["addr"] + size)
+    ram_blob, ram_runs_list = ram_runs(bytes(ramimage), RAM_LO, keep=keep)
+    if keep:
+        score_keep = (keep[0], keep[1] - keep[0], len(ram_runs_list) - 1)
+    iosh_at = _even(ram_at + len(ram_blob))
     files_at = _even(iosh_at + len(iosh))
     romfiles = romfiles_bin(files, files_at)
     # BG text page as the game-start loader reads it back (preinit's bgtext.bin): _BGTEXTGT
@@ -1358,6 +2281,21 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
     if end > P1_END:
         raise LinkError("the link data ends at $%X, past P1" % end)
     snd = sound_equates(mp, game, ramimage, sound)
+    # the fixed screens' views and the relists, no hook or build patch on their sites (M1 of the
+    # fix's review: a later plan's hook there would send a screen back to view 0 unseen)
+    # (the re-review's M1: every code table it links -- the build's patches, the title's, the
+    # game's and the I/O code edits, the hooks)
+    patched = [(p["at"], p["at"] + 2 * p["words"]) for p in build_pat] + \
+        [(at, at + 6) for at in sorted(title_hooks)] + [(at, at + 6) for at in sorted(game_hooks)]
+    for table in (title_code, game_code, io_code):
+        for at, v in sorted(table.items()):
+            patched.append((at, at + len(new_bytes(v[0], img, addr=lambda t: 0, sym=lambda n: 0))))
+    # (Task 6 fix round 1, review I1) the shim entries' jmps too: an entry over a site would send
+    # the screen back to view 0 as a hook would
+    patched += [(v[0], v[0] + 6) for v in sorted(shim_entries.values())]
+    fixed_out, relist_out = fixed_views(img, fixed, None if fixed is None else {}, patched)
+    for p in patches:
+        p.setdefault("group", "core")
     return {
         "sound": snd, "sound_tunes": list(sound["tunes"]) if sound else [],
         "game": bytes(game), "ramimage": bytes(ramimage), "stack": bytes(stack),
@@ -1368,7 +2306,8 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         "ghook_jt": ghook_jt, "ghook_addr": ghook_addr, "ghook_calls": sorted(ghook_calls),
         "game_hooks": {at: game_hooks[at][2] for at in sorted(game_hooks)},
         "game_code": {at: game_code[at][1] for at in sorted(game_code)},
-        "shim_vars": gvars, "io_fold": fold,
+        "shim_vars": gvars, "io_fold": fold, "fixed_views": fixed_out, "relists": relist_out,
+        "title_logo": title_logo(img) if fixed is None else None,
         "io_clusters": clusters, "io_register": io_register, "io_ptr": io_ptr,
         "io_regs": io_regs, "iosh_image": iosh, "iosh_at": iosh_at,
         "io_code": {at: io_code[at][1] for at in sorted(io_code)},
@@ -1376,8 +2315,12 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text_end=XSP_TEXT_END, game_
         "rom_files": files, "romfiles": romfiles, "romfiles_at": files_at,
         "file_reloads": reloads, "psp": psp_addr,
         "bgtext": bgtext, "bgtext_at": bgtext_at, "bgtext_page": bgtext_page, "xsp_init": xsp_init,
+        "groups": {g: g in on for g in GROUPS},
+        "ram_runs": ram_blob, "ram_runs_list": ram_runs_list, "score_keep": score_keep,
+        "build_code": build_new, "build_stubs": build_stub_at,
         "patches": patches, "superseded": superseded,
         "not_emitted": not_emitted, "dead": dead, "ram_table": ram_table,
+        "rom_shadows": rom_shadows,
         "linkdata": linkdata, "regs_at": regs_at, "stack_at": stack_at, "ram_at": ram_at,
         "linkdata_end": end, "ram_used": ram_used, "rom_end": rom_end,
         "shim_dead": lay["shim_dead"], "shim_dead_size": lay["shim_dead_size"],
@@ -1399,17 +2342,18 @@ def emitted_long(mp, game, ramimage, t):
 
 
 def sound_equates(mp, game, ramimage, sound):
-    """SND_CUE_TABLE and SND_TUNE_PTR_<t> (module doc); {} when `sound` is empty."""
+    """SND_CUE_TABLE, SND_TUNE_PTR_<t> and SND_TUNE_PTRS (module doc); {} when `sound` is empty."""
     if not sound:
         return {}
-    o = mp.object_at(sound["cue_table"])
+    cue_table, tune_table = sound["cue_table"][0], sound["tune_table"][0]
+    o = mp.object_at(cue_table)
     if o is None or o["home"] != "rom":
-        raise LinkError("the cue table %s is not in ROM" % _h(sound["cue_table"]))
-    eq = {"SND_CUE_TABLE": mp.map(sound["cue_table"])[0]}
+        raise LinkError("sound: the cue table %s is not in ROM" % _h(cue_table))
+    eq = {"SND_CUE_TABLE": mp.map(cue_table)[0], "SND_TUNE_PTRS": len(sound["tunes"])}
     for i, entry in enumerate(sound["tunes"]):
-        ptr = emitted_long(mp, game, ramimage, sound["tune_table"] + sound["tune_size"] * entry)
+        ptr = emitted_long(mp, game, ramimage, tune_table + sound["tune_size"] * entry)
         if not ptr:
-            raise LinkError("tune $%02X has no data pointer" % entry)
+            raise LinkError("sound: tune $%02X has no data pointer" % entry)
         eq["SND_TUNE_PTR_%d" % i] = ptr
     return eq
 
@@ -1422,15 +2366,16 @@ def load(orig_dir, preinit_dir, layout_path):
     def rb(p):
         with open(p, "rb") as f:
             return f.read()
+    bgtext = os.path.join(preinit_dir, "bgtext.bin")        # v0.10's start-up only
     return {"img": rb(os.path.join(orig_dir, "sz2.bin")),
             "meta": rj(os.path.join(orig_dir, "sz2.json")),
             "inv": rj(os.path.join(orig_dir, "inventory.json")),
             "snap": rj(os.path.join(preinit_dir, "snapshot.json")),
             "mem": rb(os.path.join(preinit_dir, "memory.bin")),
             "below": rb(os.path.join(preinit_dir, "below_base.bin")),
-            "bgtext": rb(os.path.join(preinit_dir, "bgtext.bin")),
+            "bgtext": rb(bgtext) if os.path.exists(bgtext) else None,
             "lay": rj(layout_path),
-            "game_dir": os.path.join(orig_dir, "disk", "GAME")}
+            "game_dir": os.path.join(orig_dir, "disk", "CRS68K")}
 
 
 # ------------------------------------------------------------------------------------ output
@@ -1440,13 +2385,17 @@ def _equ(name, v, note=""):
 
 
 def render_inc(r):
+    off = [g for g in GROUPS if not r["groups"][g]]
     L = ["; generated by tools/link.py - do not edit (make link)",
          "; The game's pieces on the Neo Geo: where they are, what the shim copies at boot.", "",
-         "; --- P-ROM", _equ("GAME_ROM", GAME_ROM, "relocated text, then the ROM objects"),
+         "; --- hook groups linked (link.py GROUPS; make link GROUPS=a,b): one symbol per group on",
+         ";     (off: %s)" % (", ".join(off) or "none")]
+    L += [_equ("GRP_" + g, 1) for g in GROUPS if r["groups"][g]]
+    L += ["", "; --- P-ROM", _equ("GAME_ROM", GAME_ROM, "relocated text, then the ROM objects"),
          _equ("GAME_ROM_END", r["rom_end"], "end of game.bin"),
          _equ("SHIM_DEAD", r["shim_dead"], "every reference to shim/drop objects lands here"),
          _equ("SHIM_DEAD_SIZE", r["shim_dead_size"]),
-         _equ("LINKDATA", r["linkdata"], "GAME_REGS, stack image, RAM image"),
+         _equ("LINKDATA", r["linkdata"], "GAME_REGS, stack image, RAM image runs"),
          _equ("LINKDATA_END", r["linkdata_end"]),
          "", "; --- resume state (main's first title-menu call)",
          _equ("GAME_RESUME", r["resume"], "jump here with the registers and SP below"),
@@ -1456,9 +2405,15 @@ def render_inc(r):
          _equ("GAME_REGS_COUNT", len(REGS)),
          _equ("GAME_STACK_IMAGE", r["stack_at"], "ROM copy of the live stack"),
          _equ("GAME_STACK_SIZE", len(r["stack"])),
-         _equ("RAMIMAGE_ROM", r["ram_at"], "ROM copy of the RAM objects"),
-         _equ("RAMIMAGE_DEST", RAM_LO),
+         _equ("RAMIMAGE_RUNS", r["ram_at"], "ramimage.bin: count.w, dest.l/size.l per run, bytes"),
+         _equ("RAMIMAGE_RUNS_COUNT", len(r["ram_runs_list"])),
+         _equ("RAMIMAGE_RUNS_SIZE", len(r["ram_runs"])),
+         _equ("RAMIMAGE_DEST", RAM_LO, "cleared for RAMIMAGE_SIZE bytes, then the runs copied"),
          _equ("RAMIMAGE_SIZE", len(r["ramimage"])),
+         ] + ([_equ("RAMIMAGE_SCORE_LO", r["score_keep"][0], "the score table: the runs' last, its own"),
+               _equ("RAMIMAGE_SCORE_SIZE", r["score_keep"][1]),
+               _equ("RAMIMAGE_SCORE_RUN", r["score_keep"][2], "(its index: RAMIMAGE_RUNS_COUNT - 1)")]
+              if r.get("score_keep") else []) + [
          _equ("GAME_RAM_END", r["ram_end_addr"], "end of the game RAM used (malloc arena)"),
          _equ("GAME_PSP", r["psp"], "the PSP object (a5 = PSP + $10; DOS _GETPDB)"),
          "", "; --- ROM file table (romfiles.bin): count.w, then name.l, data.l, size.l per file",
@@ -1471,12 +2426,16 @@ def render_inc(r):
          "", "; --- low P-ROM reserved for the link (the shim places nothing here)",
          _equ("XSP_JT", XSP_JT, "6-byte jmp slots, filled by game.asm"),
          _equ("XSP_JT_SIZE", XSP_JT_SIZE),
+         _equ("IO_CONST_SET", IO_CONST_SET, "$FF (link.py IO_REDIRECT)"),
+         _equ("IO_CONST_CLR", IO_CONST_CLR, "$00 (link.py IO_REDIRECT)"),
          _equ("PCREL_STUBS", PCREL_STUBS, "stubs.bin"),
          _equ("PCREL_STUBS_SIZE", PCREL_STUBS_SIZE),
-         _equ("PCREL_STUBS_USED", len(r["stubs"])),
+         _equ("PCREL_STUBS_USED", len(r["stubs"]), "the build's stubs (GAME_<name>) included"),
          _equ("GHOOK_JT", GHOOK_JT, "6-byte jmp slots of the game hooks, filled by game.asm"),
          _equ("GHOOK_JT_SIZE", 0x8000 - GHOOK_JT),
-         "", "; --- XSP C entries: XSP_<name> = the entry in game ROM (now jmp XSPJT_<name>)"]
+         "", "; --- the build's stubs (link.py BUILD_STUBS): in stubs.bin, after the PC-relative"]
+    L += [_equ("GAME_" + n, a) for n, a in sorted(r["build_stubs"].items())]
+    L += ["", "; --- XSP entries: XSP_<name> = the entry in game ROM (now jmp XSPJT_<name>)"]
     for name in sorted(r["xsp_jt"], key=lambda n: r["xsp_jt"][n]):
         L.append(_equ("XSP_" + name, r["xsp_addr"][name]))
         L.append(_equ("XSPJT_" + name, r["xsp_jt"][name], "jmp Shim_%s" % name))
@@ -1502,6 +2461,25 @@ def render_inc(r):
     L += ["", "; --- game variables the shim's replacements use (Neo Geo addresses)"]
     for name in sorted(r["shim_vars"]):
         L.append(_equ("GV_" + name, r["shim_vars"][name]))
+    if r["groups"].get("autofire"):
+        L += ["", "; --- CONFIGURE's lines on the port (link.py config_port_rows, group autofire): the",
+              ";     text row of each, in the original's order less the five the port drops"]
+        L += [_equ("CONFIG_ROW_" + n.upper(), y) for n, y in config_port_rows().items()]
+    if r["groups"].get("kakushi"):
+        L += ["", "; --- kakushi's lines on the port (link.py kakushi_port_rows, group kakushi): the text",
+              ";     row of each, in the original's order less SAVE DEMO.REP (exit on its row)"]
+        L += [_equ("KAKUSHI_ROW_" + n.upper(), y) for n, y in kakushi_port_rows().items()]
+    L += ["", "; --- the fixed screens' views (link.py FIXED_VIEWS): a list xsp_out builds for a call",
+          ";     returning into [SCREEN_<name>_LO, SCREEN_<name>_HI) has view SCREEN_<name>_VIEW"]
+    for name, (lo, hi, view, hud) in sorted(r.get("fixed_views", {}).items()):
+        L += [_equ("SCREEN_%s_LO" % name, GAME_ROM + lo), _equ("SCREEN_%s_HI" % name, GAME_ROM + hi),
+              _equ("SCREEN_%s_VIEW" % name, view), _equ("SCREEN_%s_HUD" % name, int(hud))]
+    for name, (ret, view, hud) in sorted(r.get("relists", {}).items()):
+        L += [_equ("SCREEN_RELIST_%s_RET" % name, GAME_ROM + ret),
+              _equ("SCREEN_RELIST_%s_VIEW" % name, view), _equ("SCREEN_RELIST_%s_HUD" % name, int(hud))]
+    if r.get("title_logo"):
+        L += ["; the title's logo as its opening's last pass sets it (link.py title_logo)"]
+        L += [_equ("TITLE_LOGO_%s" % k.upper(), r["title_logo"][k]) for k in ("x", "y", "pt", "info")]
     L += ["", "; --- XSP state the start-up set (snapshot xsp_calls; pointers mapped)"]
     for k in sorted(r["xsp_init"]):
         L.append(_equ("XSPI_" + k, r["xsp_init"][k]))
@@ -1516,8 +2494,11 @@ def render_inc(r):
               ";     fn $01 receives in a0 (the relocated tune table's)",
               _equ("SND_CUE_TABLE", r["sound"]["SND_CUE_TABLE"],
                    "16 B per cue: +0 STAT, +2 length, +6 sample pointer, +A PR")]
-        for k in sorted(n for n in r["sound"] if n.startswith("SND_TUNE_PTR_")):
+        for k in sorted((n for n in r["sound"] if n.startswith("SND_TUNE_PTR_")),
+                        key=lambda n: int(n[13:])):
             L.append(_equ(k, r["sound"][k], "tune $%02X" % r["sound_tunes"][int(k[13:])]))
+        L.append(_equ("SND_TUNE_PTRS", r["sound"]["SND_TUNE_PTRS"],
+                      "the tunes by index (sound.asm Snd_TunePtrs: SND_TUNE_COUNT)"))
     return "\n".join(L) + "\n"
 
 
@@ -1526,7 +2507,7 @@ def render_asm(r):
          "; Places the game in P-ROM. Include it after the shim's own code and labels, with",
          "; game.inc included first and -Ibuild/link (incbin paths). vasm refuses overlapping",
          "; sections: the shim must keep out of XSP_JT..$7FFF and GAME_ROM..LINKDATA_END.", "",
-         "; XSP jump table: one pinned 6-byte slot per C entry, jmp (Shim_<name>).l. A missing",
+         "; XSP jump table: one pinned 6-byte slot per entry, jmp (Shim_<name>).l. A missing",
          "; Shim_<name> fails the assembly unless the shim defines XSP_STUB_<name> (explicit",
          "; opt-out: the slot is then `illegal`, reported by the fault handler)."]
     for name in sorted(r["xsp_jt"], key=lambda n: r["xsp_jt"][n]):
@@ -1556,7 +2537,7 @@ def render_asm(r):
     for name in sorted(r["ghook_jt"], key=lambda n: r["ghook_jt"][n]):
         L += ["    org     GHOOKJT_%s" % name, "    jmp     (%s).l" % name]
     L += ["", "; constant bytes for I/O polls that end at once (link.py IO_REDIRECT)",
-          "    org     $%X" % IO_CONST_SET, "    dc.b    $FF", "    org     $%X" % IO_CONST_CLR,
+          "    org     IO_CONST_SET", "    dc.b    $FF", "    org     IO_CONST_CLR",
           "    dc.b    $00"]
     L += ["", "    org     PCREL_STUBS"]
     if r["stubs"]:
@@ -1575,7 +2556,7 @@ def render_asm(r):
     L += ["", "    org     GAME_STACK_IMAGE"]
     if r["stack"]:
         L.append('    incbin  "stack.bin"')
-    L += ["", "    org     RAMIMAGE_ROM", '    incbin  "ramimage.bin"', "",
+    L += ["", "    org     RAMIMAGE_RUNS", '    incbin  "ramimage.bin"', "",
           "    org     IOSH_IMAGE", '    incbin  "iosh.bin"', "",
           "    org     ROMFILES", '    incbin  "romfiles.bin"', ""]
     if r["bgtext"]:
@@ -1592,15 +2573,18 @@ def summary(r):
             "pointer_words_not_emitted": len(r["not_emitted"]),
             "io_register_sites": len(r["io_register"]), "io_ptr_sites": len(r["io_ptr"]),
             "stubs_bytes": len(r["stubs"]), "game_bin": len(r["game"]),
-            "ramimage": len(r["ramimage"]), "stack_image": len(r["stack"]),
+            "ramimage": len(r["ramimage"]), "ram_runs": len(r["ram_runs_list"]),
+            "ram_runs_bytes": len(r["ram_runs"]), "stack_image": len(r["stack"]),
             "linkdata_end": r["linkdata_end"]}
 
 
 def write(r, out):
     os.makedirs(out, exist_ok=True)
-    for name, key in (("game.bin", "game"), ("stubs.bin", "stubs"), ("ramimage.bin", "ramimage"),
+    for name, key in (("game.bin", "game"), ("stubs.bin", "stubs"), ("ramimage.bin", "ram_runs"),
                       ("stack.bin", "stack"), ("iosh.bin", "iosh_image"),
                       ("romfiles.bin", "romfiles"), ("bgtext.bin", "bgtext")):
+        if key == "bgtext" and not r[key]:
+            continue
         with open(os.path.join(out, name), "wb") as f:
             f.write(r[key])
     with open(os.path.join(out, "game.inc"), "w") as f:
@@ -1615,14 +2599,16 @@ def write(r, out):
         "legend": {
             "orig": "base-0 offset of the patched word in the original's memory (negative: below "
                     "the base); at: the instruction",
-            "where": "game (game.bin, at addr) | ram (RAM image) | stack (stack image)",
+            "where": "game (game.bin, at addr) | ram (RAM image) | stack (stack image) | "
+                     "stubs (stubs.bin: an I/O operand folded in a PC-relative site's stub)",
             "addr": "Neo Geo address of the patched word",
             "old/new": "reloc/pointer/io: the original address and the Neo Geo value written; "
-                       "xsp_entry/pcrel/io_code/title_code/title_hook/game_hook/game_code: the "
-                       "instruction bytes "
-                       "before and after",
+                       "xsp_entry/pcrel/io_code/title_code/title_hook/game_hook/game_code/"
+                       "build_code: the instruction bytes before and after",
             "dead": "the target is a shim/drop object: SHIM_DEAD",
+            "group": "core, or the hook group of the table entry it comes from (groups: on/off)",
         },
+        "groups": r["groups"],
         "summary": summary(r),
         "io_fold": [{"lo": c["lo"], "hi": c["hi"], "shadow": c["shadow"],
                      "addrs": {"$%X" % a: r["io_fold"][a] for a in c["addrs"]}}
@@ -1635,20 +2621,16 @@ def write(r, out):
         "shim_vars": r["shim_vars"],
         "io_unfolded": {
             "note": "I/O reached through a register: not folded (no operand to rewrite); the "
-                    "base comes from an immediate (io_ptr). Plan 2 Task 5's decisions "
-                    "(docs/notes/shim.md): the io_ptr sites in io_ptr_shadow point at the shadow "
-                    "(kind io_ptr patches). Plan 3: the text routines' sites ($1618, $173C, "
-                    "$1888) are no longer reached (the routines jump to the shim: shim_entry); "
-                    "the game-start background builder's ($6512, $3536: the PCG, BG page and "
-                    "graphic VRAM accesses, some not in sites) are replaced (io_code, kind "
-                    "io_code patches); the palette pair runs only at start-up, before the "
-                    "resume point. tests/neo/tripwire.lua fails on any game access to "
-                    "$C00000-$CFFFFF or $E00000-$EFFFFF.",
+                    "base comes from an immediate (io_ptr). The io_ptr sites in io_ptr_shadow "
+                    "point at the shadow (kind io_ptr patches); the io_code sites are replaced "
+                    "(kind io_code patches); every other site stays (Plan 3's: docs/notes/"
+                    "v110-boot.md). tests/neo/tripwire.lua reports every game access to "
+                    "$C00000-$CFFFFF or $E00000-$EFFFFF (report-only in v1.10 Plan 2) and "
+                    "play.lua fails a cart write to $D00000-$DFFFFF.",
             "io_code": {"$%X" % k: v for k, v in r["io_code"].items()},
             "title_code": {"$%X" % k: v for k, v in r["title_code"].items()},
             "io_ptr_shadow": {"$%X" % k: v for k, v in IO_PTR_SHADOW.items()},
             "io_redirect": {"$%X" % k: "$%X" % v for k, v in IO_REDIRECT.items()},
-            "io_redirect_why": IO_REDIRECT_WHY,
             "sites": r["io_register"], "io_ptr": r["io_ptr"],
             "resume_regs": {k: "$%X" % v for k, v in r["io_regs"].items()},
             "resume_regs_note": "resume registers (not pointer registers) holding I/O "
@@ -1658,10 +2640,14 @@ def write(r, out):
                     "below sp: base-0 offsets",
             "words": r["not_emitted"]},
         "stubs": stubs,
+        "build_stubs": {n: {"addr": a, "does": BUILD_STUBS.get(n, ("", ""))[1]}
+                        for n, a in r["build_stubs"].items()},
         "rom_files": [{"name": n, "size": len(d)} for n, d in r["rom_files"]],
         "file_reloads": r["file_reloads"],
         "xsp_init": r["xsp_init"],
         "ram_table": r["ram_table"],
+        "rom_shadows": r["rom_shadows"],
+        "ram_runs": [{"dest": d, "size": n} for d, n in r["ram_runs_list"]],
         "dead": r["dead"],
         "patches": r["patches"],
     }
@@ -1675,6 +2661,8 @@ def main(argv=None):
     ap.add_argument("--preinit", default="build/preinit")
     ap.add_argument("--layout", default="build/link/layout.json")
     ap.add_argument("--out", default="build/link")
+    ap.add_argument("--groups", default="",
+                    help="the hook groups to link, comma-separated (GROUPS; default: none)")
     ap.add_argument("--digests", action="store_true",
                     help="print each table's SHA1 over --orig's sz2.bin (TABLE_SHA1) and stop")
     a = ap.parse_args(argv)
@@ -1682,12 +2670,14 @@ def main(argv=None):
         with open(os.path.join(a.orig, "sz2.bin"), "rb") as f:
             img = f.read()
         for kind, d in table_digests(img, {
-                "io_code": IO_CODE, "title_code": TITLE_CODE, "title_hook": TITLE_HOOKS,
-                "game_hook": GAME_HOOKS, "game_code": GAME_CODE}).items():
+                "io_code": IO_CODE, "build_code": BUILD_CODE, "title_code": TITLE_CODE,
+                "title_hook": TITLE_HOOKS, "game_hook": GAME_HOOKS,
+                "game_code": GAME_CODE, "shim_entries": SHIM_ENTRIES,
+                "shim_vars": SHIM_VARS, "sound": SOUND}).items():
             print('    "%s": "%s",' % (kind, d))
         return
     try:
-        r = link(**load(a.orig, a.preinit, a.layout))
+        r = link(**load(a.orig, a.preinit, a.layout), groups=parse_groups(a.groups))
     except LinkError as e:
         sys.exit("link: %s" % e)
     write(r, a.out)
@@ -1698,6 +2688,9 @@ def main(argv=None):
     print("link: patches %s, %d words; %d dead pointers, %d superseded, %d not emitted" % (
         ", ".join("%s %d" % kv for kv in sorted(s["sites"].items())), s["words"],
         s["dead_pointers"], len(s["superseded"]), s["pointer_words_not_emitted"]))
+    print("link: RAM image %d runs, %d B in ROM; hook groups on: %s" % (
+        len(r["ram_runs_list"]), len(r["ram_runs"]),
+        ", ".join(g for g in GROUPS if r["groups"][g]) or "none"))
 
 
 if __name__ == "__main__":

@@ -3,13 +3,13 @@
 
   python3 build.py --disk DISK --x68k-roms ROMS [--mame MAME] [-o OUT]
 
-DISK   the Chorensha v0.10 disk image: a zip holding the .dim, or the .dim
-       (SHA1 of the .dim 9eae93138254a277f87039ade791f35301dced93)
+DISK   the Chorensha v1.10 disk image: CH68_110.xdf as distributed, or a zip holding it
+       (SHA1 of the .xdf 2c0b275d1e27b87309e84c5ab05bcf6356f1affb)
 ROMS   a folder or zip holding the X68000's iplrom.dat (MAME 0.289's x68000 ipl10, found by its
        SHA1 whatever its name) and cgrom.dat (786,432 bytes); nothing else is read
 MAME   MAME 0.289 (default: $MAME, else mame on PATH): it plays the original to record its music,
        checked by SHA1 against the tested build's recordings
-OUT    the folder written (default ./neo-chorensha): marukodq.zip, the ROM set for MAME (with
+OUT    the folder written (default ./neo-chorensha): lastblad.zip, the ROM set for MAME (with
        neogeo.zip beside it), and neo-chorensha.neo for the MiSTer Neo Geo core
 
 Also needed: Python 3.12 or later, and on PATH vasmm68k_mot and z80asm (the tested build's: vasm
@@ -19,9 +19,9 @@ problem listed at once; build/ is then cleared (no file of an earlier run reache
 the steps of the tested build run in order; each output's SHA1 is checked against
 data/outputs.json, and an output that differs is renamed NAME.mismatch (not the tested game). The
 inputs are only read: an output path that is an input is refused, and so is an input inside build/.
-No file in OUT is replaced but this patch's own earlier outputs: an OUT/marukodq.zip (marukodq is a
-real MAME set: it may be yours) or OUT/neo-chorensha.neo that is not byte for byte the tested
-build's is refused.
+No file in OUT is replaced but this patch's own earlier outputs: an OUT/lastblad.zip (lastblad is a
+real MAME set: it may be yours) that is not byte for byte the tested build's is refused, and so is
+an OUT/neo-chorensha.neo that is neither the tested build's nor an earlier release's.
 """
 import argparse
 import hashlib
@@ -31,12 +31,16 @@ import shutil
 import subprocess
 import sys
 import zipfile
+import zlib
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.dont_write_bytecode = True          # the release folder stays as written (the tools imported too)
 
-OUTPUTS = ("marukodq.zip", "neo-chorensha.neo")
+OUTPUTS = ("lastblad.zip", "neo-chorensha.neo")
+# the hook groups linked (the Makefile's GROUPS)
+GROUPS = "presentation,sound,title,autofire,kakushi,demo,coop"
+XDF = "build/orig/disk.xdf"            # the image as import_disk writes it, for the MAME runs (ORIG_XDF)
 MISMATCH = ".mismatch"                 # an output that differs from the tested build's: NAME.mismatch
 # what makes each file of the outputs (by the ROM set's member extension, c1 to c4 as "c"; the
 # .neo's "neo"), for a mismatch's message: what to check
@@ -49,6 +53,7 @@ MADE_BY = {
          "requirements.txt",
     "s": "the text layer's graphics, made from your disk by the Python packages of requirements.txt",
     "c": "the sprites' graphics, made from your disk by the Python packages of requirements.txt",
+    "sp": "the set's empty second program ROM ($FF), made by tools/mkstandin.py",
     "neo": "the .neo, made of the ROM set's files: see those",
 }
 PACKAGES = {"capstone": "capstone", "unicorn": "unicorn", "numpy": "numpy", "pillow": "PIL"}
@@ -157,19 +162,22 @@ def ensure_packages():
 
 # --- the inputs ---------------------------------------------------------------------------------
 
+# what reading a file or a zip's member may raise (a damaged zip: zlib.error, or BadZipFile for a
+# bad CRC-32; encrypted, or a compression zipfile lacks: RuntimeError)
+UNREADABLE = (OSError, RuntimeError, zipfile.BadZipFile, zlib.error)
+
 def _check_disk(disk):
     import import_disk
     try:
-        dim = import_disk.read_dim(disk)
+        xdf = import_disk.read_xdf(disk)
     except FileNotFoundError:
         return ["disk image %s: not found" % disk]
-    except (OSError, ValueError, zipfile.BadZipFile) as e:
+    except ValueError as e:             # its text names the zip already
+        return ["disk image %s" % e if str(e).startswith(disk) else "disk image %s: %s" % (disk, e)]
+    except (OSError, zipfile.BadZipFile) as e:
         return ["disk image %s: %s" % (disk, e)]
-    got = hashlib.sha1(dim).hexdigest()
-    if got != import_disk.DIM_SHA1:
-        return ["disk image %s: its .dim has SHA1 %s; Chorensha v0.10's is %s"
-                % (disk, got, import_disk.DIM_SHA1)]
-    return []
+    problem = import_disk.disk_problem(xdf)
+    return ["disk image %s: %s" % (disk, problem)] if problem else []
 
 
 def _find_mame(mame):
@@ -200,8 +208,9 @@ def _inside(path, folder):
 
 def earlier_outputs(out, expected):
     """The files in OUT under the outputs' names that the build would replace and may not: anything
-    but this patch's own earlier outputs (byte for byte the tested build's, EXPECTED: data/outputs.json).
-    marukodq is a real MAME set: an OUT/marukodq.zip may be the user's own."""
+    but this patch's own earlier outputs (byte for byte the tested build's, EXPECTED: data/outputs.json;
+    for the .neo, an earlier release's too: EXPECTED["released_neo"]). lastblad is a real MAME set: an
+    OUT/lastblad.zip may be the user's own."""
     problems = []
     for name in OUTPUTS:
         path = os.path.join(out, name)
@@ -212,16 +221,23 @@ def earlier_outputs(out, expected):
         elif name == OUTPUTS[0]:
             try:
                 with zipfile.ZipFile(path) as z:
-                    ours = {n: _sha1(z.read(n)) for n in z.namelist()} == expected["marukodq"]
-            except (OSError, zipfile.BadZipFile):
+                    ours = {n: _sha1(z.read(n)) for n in z.namelist()} == expected["lastblad"]
+            except UNREADABLE:          # damaged, say: not the tested build's
                 ours = False
         else:
-            with open(path, "rb") as f:
-                ours = _sha1(f.read()) == expected["neo"]
+            try:
+                with open(path, "rb") as f:
+                    got = _sha1(f.read())
+            except OSError as e:
+                problems.append("%s cannot be read (%s): the build would replace it and checks first "
+                                "that it is this patch's output: make it readable, choose another "
+                                "-o/--out or move that file" % (path, e.strerror or e))
+                continue
+            ours = got == expected["neo"] or got in expected.get("released_neo", [])
         if not ours:
             problems.append("%s exists and is not this patch's output (byte for byte the tested build's)%s: "
                             "the build would replace it, and never replaces a file of yours: choose another "
-                            "-o/--out or move that file" % (path, ", maybe your own MAME marukodq set"
+                            "-o/--out or move that file" % (path, ", maybe your own MAME lastblad set"
                                                             if name == OUTPUTS[0] else ""))
     return problems
 
@@ -238,6 +254,9 @@ def check_inputs(disk, x68k_roms, mame, out, expected=None):
         roms_tool.find_roms(x68k_roms)
     except roms_tool.RomError as e:
         problems += str(e).splitlines()
+    except UNREADABLE as e:             # a damaged zip, a file that cannot be read
+        problems.append("X68000 ROMs %s: cannot be read (%s)%s"
+                        % (x68k_roms, e, ": the zip may be damaged" if zipfile.is_zipfile(x68k_roms) else ""))
     found, mame_name = _find_mame(mame)
     inp = {"disk": disk, "x68k_roms": x68k_roms, "mame": found, "mame_version": None, "out": out}
     req = record_sound.REQUIRED_MAME
@@ -301,15 +320,15 @@ def steps(inp):
     """The tested build's commands (the Makefile's), in order, to run from ROOT."""
     out = inp["out"]
     return [
-        _py("import_disk", "--disk", inp["disk"], "--out", "build/orig"),
-        _py("unplzx", "--x", "build/orig/disk/GAME/SZ2.X", "--out", "build/orig"),
+        _py("import_disk", "--xdf", inp["disk"], "--out", "build/orig"),
+        _py("hux", "--x", "build/orig/disk/CRS68K/SZ2.X", "--out", "build/orig"),
         _py("inventory", "--orig", "build/orig", "--out", "build/orig/inventory.json",
             "--md", "build/orig/inventory.md"),
         _py("preinit", "--orig", "build/orig", "--out", "build/preinit"),
         _py("layout", "--orig", "build/orig", "--census", "data/census.json", "--preinit", "build/preinit",
             "--out", "build/link/layout.json", "--md", "build/link/layout.md"),
         _py("link", "--orig", "build/orig", "--preinit", "build/preinit", "--layout", "build/link/layout.json",
-            "--out", "build/link"),
+            "--out", "build/link", "--groups", GROUPS),
         _py("x68k_roms", "--bios", inp["x68k_roms"], "--out", "build/x68k/roms/x68000"),
         _py("record_sound", "--orig", "build/orig", "--out", "build/snd/rec", "--mame", inp["mame"],
             "--expect", "data/recordings.json"),
@@ -318,7 +337,7 @@ def steps(inp):
         _py("mkgfx", "--orig", "build/orig", "--preinit", "build/preinit", "--strip", "art/strips/strip.png",
             "--out", "build/gfx"),
         [inp["vasm"], "-Fbin", "-m68000", "-spaces", "-no-opt", "-quiet", "-Isrc/shim", "-Ibuild/link",
-         "-Ibuild/gfx", "-Ibuild/snd", "-Idata", "-L", "build/neo/p1.lst", "-o", "build/neo/p1.bin",
+         "-Ibuild/gfx", "-Ibuild/snd", "-L", "build/neo/p1.lst", "-o", "build/neo/p1.bin",
          "src/shim/boot.asm"],
         [inp["z80asm"], "--includepath=build/snd", "--includepath=src/z80", "-o", "build/neo/m1.bin",
          "src/z80/sound.asm"],
@@ -326,6 +345,12 @@ def steps(inp):
         _py("mkstandin", "--build", "build/neo", "-o", os.path.join(out, OUTPUTS[0])),
         _py("mkneo", "--build", "build/neo", "-o", os.path.join(out, OUTPUTS[1])),
     ]
+
+
+def step_env(inp):
+    """The steps' environment: this one, with ORIG_XDF the image import_disk wrote (the music
+    recording's MAME runs play a copy of it)."""
+    return dict(os.environ, ORIG_XDF=os.path.join(ROOT, XDF))
 
 
 def step_name(cmd):
@@ -344,16 +369,16 @@ def _sha1(data):
 # --- the outputs --------------------------------------------------------------------------------
 
 def check_outputs(out, expected):
-    """The members of OUT/marukodq.zip and the files of OUT that differ from EXPECTED
+    """The members of OUT/lastblad.zip and the files of OUT that differ from EXPECTED
     (data/outputs.json), missing or extra ones included."""
     bad = []
     try:
         with zipfile.ZipFile(os.path.join(out, OUTPUTS[0])) as z:
             got = {n: _sha1(z.read(n)) for n in z.namelist()}
-    except (OSError, zipfile.BadZipFile):
+    except UNREADABLE:
         bad.append(OUTPUTS[0])
     else:
-        want = expected["marukodq"]
+        want = expected["lastblad"]
         bad += [n for n in sorted(set(want) | set(got)) if want.get(n) != got.get(n)]
     try:
         with open(os.path.join(out, OUTPUTS[1]), "rb") as f:
@@ -372,14 +397,28 @@ def made_by(name):
     return MADE_BY.get(ext, "the ROM set (%s)" % OUTPUTS[0])
 
 
-def set_aside(out, bad):
+def file_sha1s(out):
+    """{name: SHA1 of OUT/name, or None when absent or unreadable} for the outputs."""
+    got = {}
+    for name in OUTPUTS:
+        try:
+            with open(os.path.join(out, name), "rb") as f:
+                got[name] = _sha1(f.read())
+        except OSError:
+            got[name] = None
+    return got
+
+
+def set_aside(out, bad, keep=()):
     """Rename the outputs BAD (check_outputs) holds a file of to NAME.mismatch, any earlier one
-    replaced: no file that is not the tested game stays under an output's name. The new paths."""
+    replaced: no file that is not the tested game stays under an output's name. KEEP: the outputs
+    left alone (a failed run's: files it did not write, an earlier release's .neo say). The new
+    paths."""
     moved = []
     for name in OUTPUTS:
         hit = name in bad if name == OUTPUTS[1] else any(b != OUTPUTS[1] for b in bad)
         path = os.path.join(out, name)
-        if hit and os.path.isfile(path):
+        if hit and name not in keep and os.path.isfile(path):
             os.replace(path, path + MISMATCH)
             moved.append(path + MISMATCH)
     return moved
@@ -387,14 +426,15 @@ def set_aside(out, bad):
 
 # --- the command --------------------------------------------------------------------------------
 
-def run_steps(cmds):
-    """Run CMDS from ROOT; on a failure, its name and last output lines on stderr: False."""
+def run_steps(cmds, env):
+    """Run CMDS from ROOT in ENV (step_env); on a failure, its name and last output lines on
+    stderr: False."""
     for n, cmd in enumerate(cmds, 1):
         name = step_name(cmd)
         print("[%d/%d] %s" % (n, len(cmds), name), flush=True)
         try:
-            r = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               errors="replace")
+            r = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace")
             code, text = r.returncode, r.stdout
         except OSError as e:
             code, text = None, str(e)
@@ -407,7 +447,8 @@ def run_steps(cmds):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="build.py", description=__doc__.splitlines()[0])
-    ap.add_argument("--disk", required=True, help="Chorensha v0.10's disk image: a zip holding the .dim, or the .dim")
+    ap.add_argument("--disk", required=True, help="Chorensha v1.10's disk image: CH68_110.xdf as distributed "
+                    "(SHA1 2c0b275d1e27b87309e84c5ab05bcf6356f1affb), or a zip holding it")
     ap.add_argument("--x68k-roms", required=True, help="a folder or zip holding iplrom.dat and cgrom.dat")
     ap.add_argument("--mame", help="MAME 0.289 (default: $MAME, else mame on PATH)")
     ap.add_argument("-o", "--out", default="neo-chorensha", help="the folder written (default: %(default)s)")
@@ -443,8 +484,13 @@ def main(argv=None):
         print("build.py: cannot clear %s (no file of an earlier run may reach the outputs): %s"
               % (build, e), file=sys.stderr)
         return 1
-    if not run_steps(steps(inp)):
-        moved = set_aside(inp["out"], check_outputs(inp["out"], expected))
+    before = file_sha1s(inp["out"])
+    if not run_steps(steps(inp), step_env(inp)):
+        # only what this run wrote is set aside: a file it left as it was (an earlier release's
+        # .neo, that a later run would delete as NAME.mismatch) stays under its own name
+        after = file_sha1s(inp["out"])
+        kept = [n for n in OUTPUTS if before[n] is not None and after[n] == before[n]]
+        moved = set_aside(inp["out"], check_outputs(inp["out"], expected), kept)
         if moved:
             print("Set aside, not the tested game: %s" % ", ".join(moved), file=sys.stderr)
         return 1

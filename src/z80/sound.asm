@@ -1,16 +1,23 @@
 ; ==============================================================================
 ; NEO-CHORENSHA SOUND DRIVER (z80asm, the M1 ROM). Adapted from neo-r-type's
 ; src/z80/sample_driver.asm. Plays the original's recordings, stored by tools/mksound.py in the
-; V-ROM (build/snd/vrom.bin) and described by build/snd/sound.inc (tables, command bytes):
+; V-ROM (build/snd/vrom.bin) and described by build/snd/sound.inc (tables, command bytes). The
+; driver is count-driven: MUSIC_COUNT tunes, SFX_COUNT effects, FADE_SPEEDS fade speeds, all from
+; sound.inc (v1.10: 13, 35 and 4; v0.10: 3, 25 and 3):
 ;   music:   ADPCM-B. A tune's intro and loop are contiguous; it starts at the intro with END =
 ;            the intro's end and repeat on. START = the loop's start is written a short delay
 ;            after the key-on (written in the same instant, the key-on takes it and the intro is
 ;            skipped), so the chip restarts at the loop when the intro ends; intro_ticks Timer B
-;            ticks after the key-on, END becomes the loop's end
+;            ticks after the key-on, END becomes the loop's end.
+;            A tune that ends (v1.10's TMP and END: music_table's loop words NO_LOOP) is one piece:
+;            keyed on without the repeat bit, no address written after the key-on, so the chip
+;            plays it once and stops at its END; when its intro_ticks (the whole piece, rounded to
+;            the nearest tick) have passed, no tune plays: cur_tune NONE, a fade over (the chip has
+;            stopped on its own: nothing is written)
 ;   fade:    the level falls linearly in dB, FADE_STEPS steps of 1/4 dB, over
 ;            fade_ticks[tune][speed] ticks (to about -30 dB), then the music stops. A fade during
 ;            a fade goes on from the level reached at the new speed; a play restores the level;
-;            a fade with no music does nothing
+;            a fade with no music (none played, stopped, or a tune that ended) does nothing
 ;   effect:  ADPCM-A channel 0 only: a play keys it off, then starts the effect (one at a time)
 ; 68k -> Z80: REG_SOUND write raises the NMI, the command on port $00 (sound.inc CMD_*). Every
 ; command but the BIOS's $01/$03 is queued and answered at once with command | CMD_ECHO on
@@ -57,6 +64,7 @@ PA_END_H:           equ $28
 
 PB_PAN:             equ $C0     ; music on both sides
 PB_PLAY_REPEAT:     equ $90     ; start, repeat
+PB_PLAY_ONCE:       equ $80     ; start (a tune that ends: no repeat)
 FX_CH_BIT:          equ $01     ; effects: ADPCM-A channel 0
 ALL_A_OFF:          equ $BF     ; key off the 6 ADPCM-A channels
 START_DELAY:        equ 0       ; djnz count (0 = 256): 256 x 13 cycles = 0.83 ms at 4 MHz
@@ -275,6 +283,11 @@ play_tune:
     call    ym_write_a
     ld      de, PB_CTRL2 * 256 + PB_PAN
     call    ym_write_a
+    call    no_loop
+    jr      nz, pt_loops
+    ld      de, PB_CTRL1 * 256 + PB_PLAY_ONCE ; a tune that ends: once, from START to END
+    jp      ym_write_a
+pt_loops:
     ld      de, PB_CTRL1 * 256 + PB_PLAY_REPEAT
     call    ym_write_a
     push    bc                      ; let the key-on take the intro's start first
@@ -284,6 +297,17 @@ pt_delay:
     pop     de
     ld      a, PB_START             ; the repeat goes to the loop
     jp      ym_write_word_a
+
+; no_loop: z when the tune playing ends (loop_end = NO_LOOP: sound.inc's loop words for a tune with
+; no loop). Uses a, hl.
+no_loop:
+    ld      hl, (loop_end)
+    ld      a, l
+    cp      NO_LOOP & $FF
+    ret     nz
+    ld      a, h
+    cp      NO_LOOP >> 8
+    ret
 
 ; fade: a = speed index. No music: nothing. Not fading yet: from full level.
 fade:
@@ -314,7 +338,8 @@ fade:
 fade_on:
     ret
 
-; tick: Timer B. Set the loop's end once the intro has played; run the fade.
+; tick: Timer B. Once the intro has played: set the loop's end, or, for a tune that ends, no tune
+; plays any more (the chip has stopped at its END); run the fade.
 tick:
     ld      hl, (tick_count)
     inc     hl
@@ -328,9 +353,18 @@ tick:
     ld      a, h
     or      l
     jr      nz, tick_fade
+    call    no_loop
+    jr      z, tick_ended
     ld      de, (loop_end)
     ld      a, PB_END
     call    ym_write_word_a
+    jr      tick_fade
+tick_ended:                         ; the piece has played: nothing to write, no fade to run
+    ld      a, NONE
+    ld      (cur_tune), a
+    xor     a
+    ld      (fading), a
+    ret
 tick_fade:
     ld      a, (fading)
     or      a
