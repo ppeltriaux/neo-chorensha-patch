@@ -6,7 +6,7 @@
 ; Spr_Build, the game's time) and sets the list's PB_VIEW; the build lays the list's objects
 ; (their SCB3 Y), the guard's 8-line bands and the text reservation (PB_AVAIL) out for that view,
 ; and the VBlank that puts the list into VRAM takes the same view for the background chains'
-; heads (Bg_Take: SHIM_BG_VIEW) and for the text (SHIM_VIEW: the text sprites' Y, the fix
+; heads (Spr_Upload: SHIM_BG_VIEW) and for the text (SHIM_VIEW: the text sprites' Y, the fix
 ; layer's rows). So every displayed frame has one view for all of it, whatever the view of the
 ; lists built since: a list kept (a step overran) or a static screen (the title's logo, the game
 ; over's frozen field) keeps its view with it, and the text sprites' places come from the list
@@ -93,8 +93,15 @@
 ; Text_VRow): its ranking's title on text row 1 goes off the top with the field instead of staying
 ; over the table's header; the title's HUD (SC / HI, row 0) stays fixed at the screen's top.
 ;
+; FULL VIEW (the FULL VIEW plan's Task 3; docs/notes/v110-fullview.md): a play list built with the
+; option on shows the whole field, its 256 lines squeezed onto the 224: no view to follow a ship
+; with, so none of the rules above. View_Build gives it PB_FULL and view 0. The option is the one the
+; game's last _VPAGE(0) found (SHIM_BG_LAYOUT's bit 0: sprites.asm Bg_Ask, at each play loop's entry
+; before its first list), so a game's lists, their object sprites' numbers and the pages' chains agree
+; and none changes in play. Every other list is full size at its own view, as below.
+;
 ; Tests (make cart SHIM_TEST_VIEW=1 only): SHIM_VIEW_FORCE = $8000 | v sets every list's view to
-; v (tests/neo/sprites.lua: the replays at view 0, a view moving every frame; text.lua: the stage
+; v but a squeezed one's (tests/neo/sprites.lua: the replays at view 0, a view moving every frame; text.lua: the stage
 ; card at view 13; view.lua: the clamp after a release).
 ;
 ; Hook group presentation (game.inc GRP_presentation; off in v1.10 Plan 2: every list at view 0; on
@@ -237,8 +244,9 @@ View_RelistEnd:
     endif
 
 ; ------------------------------------------------------------------------------
-; View_Build (Spr_Build, a6 = the list's buffer, its PB_BG set): the list's view -> PB_VIEW(a6) and
-; SHIM_VIEW_LAST (the build's walk and Spr_Rooms lay the list out for it). Uses d0-d4.
+; View_Build (Spr_Build, a6 = the list's buffer, its PB_BG set, PB_FULL 0 with it): the list's view ->
+; PB_VIEW(a6) and SHIM_VIEW_LAST (the build's walk and Spr_Rooms lay the list out for it), its mode ->
+; PB_FULL(a6). Uses d0-d4.
 ; ------------------------------------------------------------------------------
 View_Build:
     ifnd    GRP_presentation
@@ -251,7 +259,12 @@ View_Build:
     else
     ifd     SHIM_TEST_VIEW
     move.w  SHIM_VIEW_FORCE, d0
-    bmi     .forced
+    bpl.s   .free
+    tst.w   PB_BG(a6)
+    beq     .forced
+    btst    #0, SHIM_BG_LAYOUT
+    beq     .forced
+.free:
     endif
     tst.w   PB_BG(a6)
     bne.s   .play
@@ -259,6 +272,8 @@ View_Build:
     move.w  PB_VIEW(a6), d0         ; its view: View_Fixed's, from the game's call (xsp.asm Xsp_Out)
     bra     .done
 .play:
+    btst    #0, SHIM_BG_LAYOUT      ; FULL VIEW: LAYOUT_ON asked for (Bg_Ask)
+    bne     .full
     ifd     GRP_coop
     tst.b   SHIM_COOP_2P
     beq.s   .one
@@ -396,4 +411,9 @@ View_Build:
     move.w  d0, PB_VIEW(a6)
     move.w  d0, SHIM_VIEW_LAST
     rts
+.full:
+    move.b  #PB_FULL_ON, PB_FULL(a6)
+    move.w  #1, SHIM_VIEW_PLAY      ; a play list built (text.asm)
+    moveq   #0, d0
+    bra.s   .done
     endif                           ; (GRP_presentation)

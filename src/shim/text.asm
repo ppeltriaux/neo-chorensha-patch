@@ -33,6 +33,10 @@
 ;     view/8 changes and the field's fix map holds a glyph (SHIM_TEXT_FIXON), that part of the fix
 ;     map is blanked and the set cells are drawn again (Text_NewRow); with nothing on it only the
 ;     row the cells are drawn for moves.
+; With a squeezed picture on the screen (SHIM_FULL: FULL VIEW, its Task 5) the text sprites, full size
+; still, start at their field line's place in the squeeze (TEXT_SPR_CELLS_FULL), and the field cells are
+; drawn at fix row y + 2 - FULL_TEXT_ROWS: the view / 8 of Text_VRow is that constant, so a change of
+; mode is a change of row like any other. The HUD stays where it is.
 ; v0.10's bomb places (fix rows 27-28, SHIM_BOMB_BITS), its title lift and player 2's corner are
 ; v0.10's HUD's: no v1.10 cell has a bomb place (TEXT_BOMB_ROW is past the field's rows the HUD
 ; uses), the lift is gone (v1.10 Plan 3 Task 10 took its counter: SHIM_TEXT_FIELDN) and player 2's
@@ -478,7 +482,7 @@ Text_Room:
 
 ; ------------------------------------------------------------------------------
 ; Text_Follow (VBlank, right after Spr_Upload: v1.10 Plan 3 Task 10): the text sprites shown follow
-; the view on the screen in the VBlank that brought it. A new list brings its view (Bg_Take); the
+; the view on the screen in the VBlank that brought it. A new list brings its view (Spr_Upload); the
 ; text sprites' pass (Text_Flush .sprites, 8 lines) waits for a VBlank with its lines, and Text_Flush
 ; does not run at all on a flash walk's blank -- so without this the stage card or GAME OVER would
 ; show a frame or more at the last view's place while the field moved (measured: GAME OVER 32
@@ -496,16 +500,16 @@ Text_Follow:
     tst.l   SHIM_TEXT_SPR_MASK
     beq.s   .out
     movem.l d0-d3/a0-a1, -(sp)
-    move.w  SHIM_VIEW, d0
+    bsr     Text_SView
     cmp.w   SHIM_TEXT_SVIEW, d0
     beq.s   .done
     bsr     Text_Left
     cmpi.w  #TEXT_FOLLOW_LINES, d0
     blt.s   .done                   ; (not before the display: the pass catches up)
-    move.w  SHIM_VIEW, d0
+    bsr     Text_SView              ; d0, and a1 the cells' table
     lea     REG_VRAMADDR, a0
     move.l  SHIM_TEXT_SPR_MASK, d1
-    lea     TEXT_SPR_CELLS+2, a1    ; (SPR_Y_BASE - each one's field line)
+    addq.l  #2, a1                  ; (SPR_Y_BASE - each one's field line)
     moveq   #0, d2                  ; k
 .k:
     btst    d2, d1
@@ -527,6 +531,20 @@ Text_Follow:
 .done:
     movem.l (sp)+, d0-d3/a0-a1
 .out:
+    rts
+
+; Text_SView: what the text sprites' Y is set for (SHIM_TEXT_SVIEW): d0.w = the view on the screen, a1 =
+; TEXT_SPR_CELLS; a squeezed picture's (SHIM_FULL): TEXT_SVIEW_FULL (its view, 0, and a bit that the Y's
+; shift to its SCB3 place drops), TEXT_SPR_CELLS_FULL. Uses d0/a1.
+TEXT_SVIEW_FULL EQU $4000
+Text_SView:
+    move.w  SHIM_VIEW, d0
+    lea     TEXT_SPR_CELLS, a1
+    tst.b   SHIM_FULL
+    beq.s   .done
+    move.w  #TEXT_SVIEW_FULL, d0
+    lea     TEXT_SPR_CELLS_FULL, a1
+.done:
     rts
 
 Text_Left:
@@ -597,6 +615,8 @@ Text_Flush:
     tst.w   SHIM_TEXT_FIXON
     beq.s   .moved                  ; nothing on the field's fix map: only the row moves
 .newrow:
+    btst    #7, SHIM_FLASH+1        ; (FLASH_WAIT: the lines a flash's walk leaves the HUD, resume.asm
+    bne.s   .stay                   ; Shim_VBlank: not for the blank of the map)
     bsr     Text_Left
     cmpi.w  #TEXT_NEWROW_LINES, d0
     bge.s   .whole
@@ -982,11 +1002,12 @@ Text_Flush:
     ; next VBlank, marked due only when it is due here and a text sprite is shown (fix round 4,
     ; review I-1: the mark made on every such VBlank ran the pass's 8 lines every second VBlank of
     ; play with no text sprite shown and none changed).
-    move.w  SHIM_VIEW, d0
     tst.w   SHIM_TEXT_SPRDIRTY
     bne.s   .sprdue
+    move.w  SHIM_VIEW, d0
     tst.l   SHIM_TEXT_SPR_MASK
     beq.s   .noshown
+    bsr     Text_SView
     move.l  SHIM_SPR_SHOWN, d1
     cmp.l   SHIM_TEXT_SPRSEQ, d1
     bne.s   .sprdue                 ; another list on display
@@ -1005,7 +1026,7 @@ Text_Flush:
     move.w  #1, SHIM_TEXT_SPRDIRTY
     bra     .sprdone
 .sproom:
-    move.w  SHIM_VIEW, d0
+    bsr     Text_SView              ; d0, and a1 the cells' table
 .sprall:
     clr.w   SHIM_TEXT_SPRDIRTY
     move.w  d0, SHIM_TEXT_SVIEW
@@ -1015,8 +1036,12 @@ Text_Flush:
     movea.w d1, a4                  ; row 16's
     move.b  SHIM_SPR_AVAIL, d1
     movea.w d1, a2                  ; row 14's
+    movea.w #17, a6                 ; k 0-16: row 14, 17-26: row 16
+    tst.b   SHIM_FULL
+    beq.s   .tworows
+    movea.w #TEXT_SPR_COUNT, a6     ; squeezed, the two rows share two lines: all take row 14's places
+.tworows:                           ; (PB_AVAIL's two are one count then: sprites.asm Spr_Avail)
     move.w  #VRAM_SCB3+TEXT_SPR_FIRST, (a5)
-    lea     TEXT_SPR_CELLS, a1
     lea     SHIM_TEXT, a3
     lea     SHIM_TEXT_DIRTY, a0
     move.l  SHIM_TEXT_SPR_MASK, d6  ; shown until now (bit k)
@@ -1040,7 +1065,7 @@ Text_Flush:
     cmpi.b  #' ', d3
     beq.s   .hide
 .show:
-    cmpi.w  #17, d2                 ; k 0-16: row 14, 17-26: row 16
+    cmp.w   a6, d2                  ; which row's places
     bhs.s   .r16
     move.w  a2, d1
     beq.s   .held
@@ -1140,7 +1165,7 @@ Text_VRow:
     move.w  SHIM_VIEW, d0
     lsr.w   #3, d0
     tst.w   SHIM_VIEW_PLAY          ; a play list built last (play: the fast path, every VBlank's
-    bne.s   .done                   ; cost as before): the HUD fixed on the screen
+    bne.s   .play                   ; cost as before): the HUD fixed on the screen
     move.l  d0, -(sp)
     move.w  SHIM_XSP_D, d0          ; else the list on display's PB_HUDF (the review's M2: the
     add.w   d0, d0                  ; screen shown)
@@ -1154,6 +1179,11 @@ Text_VRow:
     beq.s   .done                   ; the HUD fixed on the screen
     ori.w   #TEXT_VROW_HUD, d0
 .done:
+    rts
+.play:
+    tst.b   SHIM_FULL               ; squeezed: the one row offset of its field text
+    beq.s   .done
+    moveq   #FULL_TEXT_ROWS, d0
     rts
 
 ; ------------------------------------------------------------------------------
@@ -1370,3 +1400,16 @@ TX      set     TX+1
     if (*-TEXT_SPR_CELLS)!=TEXT_SPR_COUNT*TSC_SIZE
     fail    "TEXT_SPR_CELLS: one entry per text sprite"
     endif
+; TEXT_SPR_CELLS_FULL: the same for a squeezed picture: SPR_Y_BASE - its field line's place there, line -
+; line / 8 (tools/fullview.py squeeze): row 14 on lines 98-113, row 16 on 112-127
+TEXT_SPR_CELLS_FULL:
+TX      set     8
+    rept    17
+    dc.w    TX*32+14, SPR_Y_BASE-14*7, (32+8*TX)<<7, TX*4+3-14/8, 14&7
+TX      set     TX+1
+    endr
+TX      set     11
+    rept    10
+    dc.w    TX*32+16, SPR_Y_BASE-16*7, (32+8*TX)<<7, TX*4+3-16/8, 16&7
+TX      set     TX+1
+    endr

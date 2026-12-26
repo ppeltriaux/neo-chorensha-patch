@@ -20,9 +20,13 @@
 ;     printed and the cursor is drawn as a blank cell (the redraw's sites, Title_Draw), and the loop
 ;     sees no stick edge and no trigger edge (a6 = d6 = 1 every pass: Title_NoCoin): A, B and the
 ;     stick choose nothing, move nothing (no CONFIGURE, no kakushi, no toggle);
-;   * credits: the menu's lines 0, 1 and 3 from the game's string (START, CONTINUE, CREDITS) and on
-;     line 2, CONFIGURE's place, AUTO FIRE OFF / ON (ours: the preserved block's KEEP_AUTOFIRE), the
-;     cursor to START when the first credit comes. A trigger press edge on line 2 toggles AUTO FIRE
+;   * credits: five lines, from one row higher than the game's four (TITLE_COUNT_Y, rows 18-26): START,
+;     CONTINUE and CREDITS from the game's string and, between them, AUTO FIRE OFF / ON and FULL VIEW
+;     OFF / ON (ours: the preserved block's KEEP_AUTOFIRE, KEEP_FULLVIEW; FULL VIEW by the user's word
+;     of 2026-12-27), the cursor to START when the first credit comes. The game's loop knows four items
+;     on rows 20-26, so the cursor is the hook's here (Title_Move: d5 0-4, the game's sound; the loop
+;     sees no stick edge, and its own cursor prints are blank cells), and CREDITS is given to it as its
+;     item 3. A trigger press edge on a setting's line toggles it
 ;     (the block's byte, sealed again: resume.asm Keep_Seal) and redraws it, and chooses nothing (d6
 ;     = 1: the loop sees no edge; d4 kept, so a trigger held on is no edge in the next pass either:
 ;     one toggle a press); CONFIGURE and kakushi are not reached there (on the coin-op MVS the other
@@ -31,7 +35,7 @@
 ;     and PLAYER_START accepts there); the page's own press leaves it and spends nothing; a start
 ;     PLAYER_START accepted while it shows is given to the page's trigger read as one press edge
 ;     (iocs.asm Iocs_JOYGET: no hook in $294A), and the title's next pass chooses START. The BIOS's
-;     countdown (BIOS_COMPULSION_TIMER, TIME nn at (25, 20)) runs: USER_MODE 1 while the loop waits
+;     countdown (BIOS_COMPULSION_TIMER, TIME nn at (25, 18)) runs: USER_MODE 1 while the loop waits
 ;     (a toggle's pass too), so the BIOS counts it and, at 0, starts a game through PLAYER_START
 ;     (its forced start). It is reloaded as the title opens with credits in and as its first credit
 ;     comes (Title_Reload: BIOS_COMPULSION_RELOAD, as the BIOS does after a game; TITLE_COUNTDOWN
@@ -85,7 +89,7 @@
 ; Co-op (group coop: v0.10's, its tables still v0.10's) and the demo's title (group demo, v1.10 Plan
 ; 5 Task 6: the cabinet's text, no choice, no input; demo.asm Demo_Title) keep their lines under
 ; their groups. All text goes through the text model (Text_Put), on the
-; title's fixed view: rows 20-26 (TITLE_ROW_LO .. TITLE_ROW_HI: the assembly check below), clear of
+; title's fixed view: rows 18-26 (TITLE_ROW_LO .. TITLE_ROW_HI: the assembly check below), clear of
 ; the screen's last 8 lines.
 ; ==============================================================================
 TITLE_CURSOR    EQU 5               ; the cursor's character (CABINET cursor_char: $2F06A(12, y, 5))
@@ -95,6 +99,13 @@ TITLE_MENU_Y    EQU 20              ; 20 + 2 n ("\n" is the next row at the same
 TITLE_ITEMS     EQU 4               ; START, CONTINUE, CONFIGURE (AUTO FIRE), CREDITS: no exit
 TITLE_CONFIG    EQU 2               ; CONFIGURE's item (AUTO FIRE's where credits are counted)
 TITLE_CREDITS   EQU 3               ; CREDITS' item
+TITLE_COUNT_Y   EQU 18              ; the menu where credits are counted: item n on row 18 + 2 n
+TITLE_C_ITEMS   EQU 5               ; START, CONTINUE, AUTO FIRE, FULL VIEW, CREDITS
+TITLE_C_FULLVIEW EQU 3              ; (AUTO FIRE's is TITLE_CONFIG)
+TITLE_C_CREDITS EQU 4               ; (the loop's TITLE_CREDITS when chosen)
+TITLE_STICK_UP  EQU 8               ; the loop's stick values that move its cursor ($2EEC, $3090)
+TITLE_STICK_DOWN EQU 2
+TITLE_MOVE_SE   EQU $41             ; its sound ($2EF6), by $3500
 TITLE_IDLE_LIMIT EQU $180           ; the loop's idle count past which the ranking starts (CABINET
                                     ; idle_limit: `cmp.w #$180,d7; ble`, $2F8A)
 TITLE_KWAIT_PASSES EQU 4            ; the kakushi code's window: passes CONFIGURE's choice is held back
@@ -104,20 +115,20 @@ TITLE_KCODE_BIT EQU 7
     if (TITLE_KWAIT_PASSES>=TITLE_KCODE)||(TITLE_KCODE!=1<<TITLE_KCODE_BIT)
     fail "title.asm: the window's count below TITLE_KCODE"
     endif
-TITLE_COIN_X    EQU 13              ; INSERT COIN: CONTINUE's row
+TITLE_COIN_X    EQU 13              ; INSERT COIN (no menu then)
 TITLE_COIN_Y    EQU 22
 TITLE_BLINK     EQU 5               ; on and off for 2^5 = 32 passes each
 TITLE_COUNTDOWN EQU $303B           ; 30 s (BCD seconds, frames): the countdown when the BIOS's
                                     ; setting word reads 0
 TITLE_TIME_X    EQU 25              ; "TIME nn": right of START, to field column 31
-TITLE_TIME_Y    EQU 20
+TITLE_TIME_Y    EQU TITLE_COUNT_Y
 TITLE_CREDIT_X  EQU 23              ; "CREDIT nn": right of CREDITS (field 13-19), to column 31
 TITLE_CREDIT_Y  EQU 26
-TITLE_AF_LEN    EQU 13              ; AUTO FIRE OFF / AUTO FIRE ON (the same length)
-TITLE_ROW_LO    EQU TITLE_MENU_Y
+TITLE_AF_LEN    EQU 13              ; AUTO FIRE OFF / ON, FULL VIEW OFF / ON (the same length)
+TITLE_ROW_LO    EQU TITLE_COUNT_Y
 TITLE_ROW_HI    EQU TITLE_MENU_Y+2*(TITLE_ITEMS-1)  ; the last row the hook prints on (26)
-    if (TITLE_ROW_HI!=26)||(TITLE_TIME_Y<TITLE_ROW_LO)||(TITLE_COIN_Y<TITLE_ROW_LO)||(TITLE_COIN_Y>TITLE_ROW_HI)||(TITLE_CREDIT_Y>TITLE_ROW_HI)||(TITLE_CREDIT_Y<TITLE_ROW_LO)
-    fail "title.asm: the cabinet's text must stay on rows 20-26 (exit's row 28 and below: none)"
+    if (TITLE_ROW_HI!=26)||(TITLE_COUNT_Y+2*TITLE_C_CREDITS!=TITLE_ROW_HI)||(TITLE_TIME_Y<TITLE_ROW_LO)||(TITLE_COIN_Y<TITLE_ROW_LO)||(TITLE_COIN_Y>TITLE_ROW_HI)||(TITLE_CREDIT_Y>TITLE_ROW_HI)||(TITLE_CREDIT_Y<TITLE_ROW_LO)
+    fail "title.asm: the cabinet's text must stay on rows 18-26 (exit's row 28 and below: none)"
     endif
     if (TITLE_TIME_X+7>32)||(TITLE_CREDIT_X+9>32)||(TITLE_MENU_X+TITLE_AF_LEN>32)||(TITLE_COIN_X+11>32)
     fail "title.asm: the cabinet's text must stay in field columns 0-31"
@@ -206,9 +217,13 @@ Title_Hook:
     bra     .out
 .mode:
     endif
+    move.w  a1, d0
+    ble.s   .moved                  ; no credit counted: the loop's own cursor
+    bsr     Title_Move
+.moved:
     move.w  sr, -(sp)
     ori.w   #$0700, sr              ; no VBlank (PLAYER_START, the BIOS's count) until it is set
-    moveq   #0, d2                  ; 1: AUTO FIRE toggled, its line redrawn once unmasked (.done)
+    moveq   #0, d2                  ; 1: a setting toggled, its line redrawn once unmasked (.done)
     tst.w   SHIM_START_REQ          ; (group coop: P2's START the US BIOS dropped, Title_UsP2 at
                                     ; Title_Counts, set it 2 already)
     bne     .start
@@ -247,17 +262,19 @@ Title_Hook:
     btst    #0, d4
     beq     .stay                   ; (A or START: the loop's own test)
     move.w  a1, d0                  ; a choice: item d5
+    bpl.s   .counted
+    cmpi.w  #TITLE_CONFIG, d5       ; no credit counted: CONFIGURE,
+    beq     .config
+    cmpi.w  #TITLE_CREDITS, d5      ; CREDITS as a menu of its own
+    beq     .chosen
+    bra.s   .item
+.counted:                           ; (credits in: none has no edge, Title_NoCoin)
     cmpi.w  #TITLE_CONFIG, d5
-    bne.s   .credits
-    tst.w   d0
-    bmi     .config                 ; no credit counted: CONFIGURE
-    bra     .toggle                 ; counted (credits in: none has no edge, Title_NoCoin)
-.credits:
-    cmpi.w  #TITLE_CREDITS, d5
-    bne.s   .item
-    tst.w   d0
-    bmi     .chosen                 ; no credit counted: CREDITS as a menu of its own
-    move.w  #TITLE_PAGE, SHIM_TITLE_STATE   ; counted: its page, the title still waiting
+    blo.s   .item
+    cmpi.w  #TITLE_C_CREDITS, d5
+    blo     .toggle                 ; AUTO FIRE, FULL VIEW
+    moveq   #TITLE_CREDITS, d5      ; CREDITS, the loop's item 3 (back to 4: Title_Draw)
+    move.w  #TITLE_PAGE, SHIM_TITLE_STATE   ; its page, the title still waiting
     movea.w #1, a6                  ; (no stick edge: the loop takes CREDITS)
     bra     .wait
 .item:
@@ -319,8 +336,13 @@ Title_Hook:
     clr.w   SHIM_TITLE_ON
     bra.s   .done
 .toggle:
-    lea     SHIM_KEEP, a0           ; AUTO FIRE's toggle: the block's byte, the block sealed again
-    eori.b  #1, KEEP_AUTOFIRE(a0)
+    lea     SHIM_KEEP, a0           ; a setting's toggle: the block's byte, the block sealed again
+    moveq   #KEEP_AUTOFIRE, d0
+    cmpi.w  #TITLE_C_FULLVIEW, d5
+    bne.s   .flip
+    moveq   #KEEP_FULLVIEW, d0
+.flip:
+    eori.b  #1, (a0,d0.w)
     bsr     Keep_Seal               ; (resume.asm; uses d0-d1)
     moveq   #1, d2                  ; the line redrawn after the mask (.done)
     moveq   #1, d6                  ; no choice: no trigger edge for the loop (d4 kept: held on, the
@@ -349,19 +371,71 @@ Title_Hook:
     move.w  (sp)+, sr
     tst.w   d2
     beq.s   .out
-    bsr     Title_AutoFire          ; a toggle's: its 13 cells drawn with the VBlank free to come
+    bsr     Title_Settings          ; a toggle's: its cells drawn with the VBlank free to come
 .out:
     movem.l (sp)+, d0-d2/a0-a1
     rts
 
 ; ------------------------------------------------------------------------------
+; Title_Move (a pass with credits in; d3-d7/a6 the loop's): the loop's cursor move ($2ECE-$2F26) over
+; the five items: a stick edge Up or Down with no choice in the same pass (the item judged is the one
+; the cursor was on) moves the cursor, with its sound; a6 1: no edge for the loop. Uses d0-d2/a0.
+; ------------------------------------------------------------------------------
+Title_Move:
+    move.w  a6, d0
+    bne.s   .out                    ; the stick held
+    tst.w   d6
+    bne.s   .stick
+    btst    #0, d4
+    bne.s   .out                    ; a choice
+.stick:
+    cmpi.w  #TITLE_STICK_UP, d3
+    beq.s   .move
+    cmpi.w  #TITLE_STICK_DOWN, d3
+    bne.s   .out
+.move:
+    moveq   #0, d2
+    bsr.s   Title_Cursor            ; the cell it leaves
+    cmpi.w  #TITLE_STICK_UP, d3
+    beq.s   .up
+    addq.w  #1, d5
+    cmpi.w  #TITLE_C_ITEMS, d5
+    blo.s   .show
+    moveq   #0, d5
+    bra.s   .show
+.up:
+    subq.w  #1, d5
+    bpl.s   .show
+    moveq   #TITLE_C_CREDITS, d5
+.show:
+    moveq   #TITLE_CURSOR, d2
+    bsr.s   Title_Cursor
+    movem.l a1-a2, -(sp)            ; (the game's functions keep d3-d7/a3-a6)
+    pea     TITLE_MOVE_SE.w
+    jsr     GAME_ROM+$3500
+    addq.l  #4, sp
+    movem.l (sp)+, a1-a2
+    movea.w #1, a6
+.out:
+    rts
+
+; Title_Cursor: the character d2 on item d5's cursor cell where credits are counted. Uses d0-d1.
+Title_Cursor:
+    moveq   #TITLE_CUR_X, d0
+    move.w  d5, d1
+    add.w   d1, d1
+    addi.w  #TITLE_COUNT_Y, d1
+    bra     Text_Put
+
+; ------------------------------------------------------------------------------
 ; Title_Draw (Title_Hook from the redraw: $2E4C, the menu's print, `pea $D.w`; $2E56 and $2F10, the
 ; cursor's character, `pea $5.w`): the replaced push pushed. The print gets an empty string; the
 ; menu's lines are the hook's: the game's string on rows 20-26 (Title_Lines: where credits are
-; counted, its line 2 AUTO FIRE OFF / ON instead), none with no credit in (SHIM_TITLE_COIN set:
+; counted, the five on rows 18-26), none with no credit in (SHIM_TITLE_COIN set:
 ; the first pass with a credit draws them, Title_Menu). The cursor's character is 5, or 0 (a blank
-; cell: no cursor) with no credit in. So the menu and the cursor are never on the screen at 0
-; credits, not even before the loop's first pass. Every register kept.
+; cell: no cursor) with no credit in, and with credits in, where the hook draws it on its own row
+; (d5, back from the CREDITS page as the loop's item 3, the menu's 4 again). So the menu and the cursor are never on the screen at 0
+; credits, not even before the loop's first pass. Every register kept (d5 but there).
 ; ------------------------------------------------------------------------------
 Title_Draw:
     ifd     GRP_kakushi
@@ -385,8 +459,19 @@ Title_Draw:
 .cursor:
     move.l  #TITLE_CURSOR, 24(sp)   ; pea $5.w: the cursor's character
     tst.w   d3
-    bne.s   .out
-    clr.l   24(sp)                  ; no credit: a blank cell, no cursor
+    bmi.s   .out
+    clr.l   24(sp)                  ; counted: a blank cell where the game draws it
+    cmpi.w  #TITLE_PAGE, SHIM_TITLE_STATE
+    blo.s   .item
+    cmpi.w  #TITLE_CREDITS, d5
+    bne.s   .item
+    moveq   #TITLE_C_CREDITS, d5    ; back from the CREDITS page
+.item:
+    tst.w   d3
+    beq.s   .blank                  ; no credit: no cursor
+    moveq   #TITLE_CURSOR, d2
+    bsr.s   Title_Cursor
+    bra.s   .out
 .blank:
     move.w  #1, SHIM_TITLE_COIN     ; the menu not drawn: the first pass with a credit draws it
 .out:
@@ -455,8 +540,8 @@ Title_KLabels:
 
 ; Title_Lines: the menu's lines from the game's own string (GV_TITLE_MENU: "\n" the next row at the
 ; same x, as its printer $30F8 reads it) on rows 20-26 from x 13: its first four lines, never its
-; line 4 (exit, row 28); where credits are counted (d3 > 0), its line 2 (CONFIGURE's) AUTO FIRE OFF /
-; ON instead (Title_AutoFire). d3 = Bios_Credits' answer (kept). Uses d0-d2/a0.
+; line 4 (exit, row 28); where credits are counted (d3 > 0), START and CONTINUE two rows higher and, for
+; its line 2 (CONFIGURE's), AUTO FIRE and FULL VIEW (Title_Settings). d3 = Bios_Credits' answer (kept). Uses d0-d2/a0.
 Title_Lines:
     lea     GV_TITLE_MENU, a0
     moveq   #TITLE_MENU_X, d0
@@ -475,7 +560,12 @@ Title_Lines:
     tst.w   d3
     ble.s   .show                   ; none counted: every line as the game's
     cmpi.w  #TITLE_MENU_Y+2*TITLE_CONFIG, d1
-    beq.s   .skip                   ; counted: CONFIGURE's line is AUTO FIRE's
+    beq.s   .skip                   ; counted: CONFIGURE's line is the settings'
+    bhi.s   .show                   ; (CREDITS: the same row)
+    subq.w  #TITLE_MENU_Y-TITLE_COUNT_Y, d1
+    bsr     Text_Put
+    addq.w  #TITLE_MENU_Y-TITLE_COUNT_Y, d1
+    bra.s   .skip
 .show:
     bsr     Text_Put
 .skip:
@@ -484,7 +574,7 @@ Title_Lines:
 .end:
     tst.w   d3
     ble.s   .out
-    bra     Title_AutoFire
+    bra     Title_Settings
 .out:
     rts
 
@@ -502,7 +592,7 @@ Title_NoCoin:
     beq     Title_Puts              ; on
     bra     Title_Wipe              ; off
 
-; Title_Menu: the first credit in: the menu's lines drawn (START, CONTINUE, AUTO FIRE, CREDITS),
+; Title_Menu: the first credit in: the menu's lines drawn (the five),
 ; INSERT COIN off, the cursor drawn on START (its cell on item d5's row, blank till now, cleared).
 ; d5 = 0. Uses d0-d2/a0 (a1 Bios_Credits' answer).
 Title_Menu:
@@ -515,16 +605,11 @@ Title_Menu:
     move.w  a1, d3
     bsr     Title_Lines
     move.w  (sp)+, d3
-    moveq   #TITLE_CUR_X, d0
-    move.w  d5, d1
-    add.w   d1, d1
-    addi.w  #TITLE_MENU_Y, d1
     moveq   #0, d2
-    bsr     Text_Put
+    bsr     Title_Cursor
     moveq   #0, d5
-    moveq   #TITLE_MENU_Y, d1
     moveq   #TITLE_CURSOR, d2
-    bra     Text_Put
+    bra     Title_Cursor
 
 ; Title_Reload: the countdown whole, as the title opens with credits in or its first credit comes:
 ; the SNK BIOS's setting (BIOS_COMPULSION_RELOAD: seconds, frames), or TITLE_COUNTDOWN where a BIOS
@@ -537,16 +622,24 @@ Title_Reload:
     move.w  d1, BIOS_COMPULSION_TIMER
     rts
 
-; Title_AutoFire: line 2 where credits are counted, AUTO FIRE OFF / ON as the preserved block's
-; byte is. Uses d0-d2/a0.
-Title_AutoFire:
+; Title_Settings: lines 2 and 3 where credits are counted, AUTO FIRE and FULL VIEW, OFF / ON as the
+; preserved block's bytes are. Uses d0-d2/a0.
+Title_Settings:
     lea     TITLE_STR_AF_OFF, a0
     tst.b   SHIM_KEEP+KEEP_AUTOFIRE
-    beq.s   .put
+    beq.s   .auto
     lea     TITLE_STR_AF_ON, a0
-.put:
+.auto:
     moveq   #TITLE_MENU_X, d0
-    moveq   #TITLE_MENU_Y+2*TITLE_CONFIG, d1
+    moveq   #TITLE_COUNT_Y+2*TITLE_CONFIG, d1
+    bsr     Title_Puts
+    lea     TITLE_STR_FV_OFF, a0
+    tst.b   SHIM_KEEP+KEEP_FULLVIEW
+    beq.s   .full
+    lea     TITLE_STR_FV_ON, a0
+.full:
+    moveq   #TITLE_MENU_X, d0
+    moveq   #TITLE_COUNT_Y+2*TITLE_C_FULLVIEW, d1
     bra     Title_Puts
 
 ; Title_Counts: d0 = Bios_Credits' answer (kept). Counted: CREDIT nn; with credits, TIME nn (the
@@ -714,4 +807,8 @@ TITLE_STR_AF_OFF:                   ; (the same length: ON's redraw covers OFF's
     dc.b    "AUTO FIRE OFF", 0
 TITLE_STR_AF_ON:
     dc.b    "AUTO FIRE ON ", 0
+TITLE_STR_FV_OFF:
+    dc.b    "FULL VIEW OFF", 0
+TITLE_STR_FV_ON:
+    dc.b    "FULL VIEW ON ", 0
     even

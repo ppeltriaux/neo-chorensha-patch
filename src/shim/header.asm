@@ -69,9 +69,12 @@ Security_Code:                      ; $186
 ; the cart as it ships since v1.10 Plan 5 Task 3): option 1, OFF / ON, default OFF -- the preserved
 ; block's KEEP_AUTOFIRE at power-on on an MVS (resume.asm Keep_Save: read only where BIOS_MVS_FLAG
 ; is set, v1.10 Plan 5 Task 4; the AES and the home BIOSes start OFF), CONFIGURE's and the coin-op
-; title's toggle after it (config.asm, title.asm).
+; title's toggle after it (config.asm, title.asm). Option 2, FULL VIEW (the FULL VIEW plan's Task 2, in
+; the same group): OFF / ON, default ON (the user, 2026-12-27), KEEP_FULLVIEW's in the same way (Keep_FullDefault), CONFIGURE's
+; line after it.
     ifd     GRP_autofire
 SOFT_DIP_AUTOFIRE EQU BIOS_GAME_DIP+6 ; option 1: auto-fire's power-on default (0 OFF, 1 ON)
+SOFT_DIP_FULLVIEW EQU BIOS_GAME_DIP+7 ; option 2: FULL VIEW's (0 OFF, 1 ON)
     endif
 Soft_DIPs:
     dc.b    "NEO-CHORENSHA 2 "
@@ -79,8 +82,12 @@ Soft_DIPs:
     dc.b    $FF, $FF                ; no count settings
     ifd     GRP_autofire
     dc.b    $02                     ; option 1: AUTO FIRE, 2 choices, default 0 (OFF)
-    dcb.b   9, $00                  ; options 2-10 unused
+    dc.b    $12                     ; option 2: FULL VIEW, 2 choices, default 1 (ON)
+    dcb.b   8, $00                  ; options 3-10 unused
     dc.b    "AUTO FIRE   "
+    dc.b    "OFF         "
+    dc.b    "ON          "
+    dc.b    "FULL VIEW   "
     dc.b    "OFF         "
     dc.b    "ON          "
     else

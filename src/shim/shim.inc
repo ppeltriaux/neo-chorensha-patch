@@ -63,7 +63,7 @@ SHIM_XSP_PARAM    EQU $0010DD72  ; 3 longs: each frame's xsp_out2 param (xsp_out
 ; takes it for the background (SHIM_BG_VIEW) and the text (SHIM_VIEW): one view per displayed
 ; frame for everything on the screen.
 SHIM_VIEW         EQU $0010DDCE  ; word, 0..32: the view on the screen (the PB_VIEW of the list in
-                                 ; VRAM: Bg_Take sets it); Text_Flush draws the text for it
+                                 ; VRAM: Spr_Upload sets it); Text_Flush draws the text for it
 
 ; --- the sprite drawing's state (sprites.asm) --------------------------------------------
 SHIM_SPR_KEY      EQU $0010DDD0  ; 12 bytes: the published list's seq.l and the image (8 bytes)
@@ -208,8 +208,15 @@ SHIM_TITLE_STATE  EQU $0010E0CC  ; word: TITLE_FRESH (the title opens: from the 
                                  ; counted: the title still waits; iocs.asm gives an accepted start
                                  ; to the page's trigger read, released then pressed)
 SHIM_TITLE_PASS   EQU $0010E0CE  ; word: the hook's passes (the blink's clock)
-SHIM_TITLE_IDLE   EQU $0010E0D0  ; word: spare (v1.10 Plan 5 Task 6: the idle title's return is the
-                                 ; game's own idle count's, title.asm .free)
+SHIM_BG_LAYOUT    EQU $0010E0D0  ; word: the sprite numbers' layout (FULL VIEW Task 1, sprites.asm
+                                 ; Bg_Layout; SHIM_TITLE_IDLE's word, dead since v1.10 Plan 5 Task 6;
+                                 ; not the title's, but in its block): low byte the layout in VRAM
+                                 ; (LAYOUT_OFF / LAYOUT_ON), high byte the one asked for (Bg_Ask, at
+                                 ; _VPAGE(0)), its bit 7 (LAYOUT_NEW_BIT) set from a change until the
+                                 ; pages are drawn in it (Bg_Heads: no head shown before), its bit 1
+                                 ; (LAYOUT_MARK_BIT) from a request to the first mark taken after it;
+                                 ; the word 0: OFF in VRAM, nothing else asked for, no change to come.
+                                 ; The resume's clear: OFF, as Bg_Init lays the sprites out
 SHIM_TITLE_COIN   EQU $0010E0D2  ; word: the menu's rows as the hook left them: 0 the menu (its
                                  ; four lines), 1 INSERT COIN (no credit: no menu)
 SHIM_TITLE_END    EQU $0010E0D4
@@ -230,7 +237,10 @@ SHIM_TITLE_KWAIT  EQU $0010E0D4  ; byte: the passes the title has held its CONFI
                                  ; the code's other trigger (0: none held back, at most
                                  ; TITLE_KWAIT_PASSES), or TITLE_KCODE: the pass that chose
                                  ; CONFIGURE saw the code (Title_Gate opens kakushi and clears it)
-SHIM_TITLE_KSPARE EQU $0010E0D5  ; byte: spare (reserved: the window's word as it was)
+SHIM_FULL         EQU $0010E0D5  ; byte (FULL VIEW Task 3; not the window's, but in its word: a spare
+                                 ; byte before): the mode of the picture in VRAM, the PB_FULL of the
+                                 ; list the last upload drew (sprites.asm Spr_Upload): 0 full size, else
+                                 ; squeezed. The object sprites' SCB2 is written when it changes
 SHIM_KWAIT_END    EQU $0010E0D6
 
 ; --- the test builds' words (reserved in every build, read only by a test build's code; in the
@@ -257,9 +267,9 @@ SHIM_TEST_END     EQU $0010E1DA
 ; (Keep_Restore), never a demo's. Written at every screen change in title mode (the text clear
 ; the title, CONFIGURE, kakushi and the game over make: Keep_Screen) and on the game's own way back
 ; to the BIOS (Bios_Return), so it always holds the settings as the last menu left them. Valid
-; when KEEP_MAGIC holds KEEP_MAGIC_VALUE, KEEP_SUM the sum of the words KEEP_LEVEL .. KEEP_KENTRY
-; (Keep_Sum) and every setting is in its menu's range (resume.asm KEEP_RANGES: v110.CONFIG_MENU's
-; and KAKUSHI_MENU's); else (power-on: the BIOS's RAM test) the snapshot's values apply. v1.10's
+; when KEEP_MAGIC holds KEEP_MAGIC_VALUE, KEEP_SUM the sum of the words KEEP_LEVEL .. KEEP_KENTRY and
+; KEEP_FULLVIEW (Keep_Sum) and every setting is in its menu's range (resume.asm KEEP_RANGES:
+; v110.CONFIG_MENU's and KAKUSHI_MENU's); else (power-on: the BIOS's RAM test) the snapshot's values apply. v1.10's
 ; settings (v1.10 Plan 5 Task 2), one byte each: the home's low byte (no setting is wider). The
 ; ranking (v1.10 Plan 5 Task 8): its mark and the HUD's HI, KEEP_SCORE_SUM and KEEP_HI.
 SHIM_KEEP         EQU $0010EAE0
@@ -287,7 +297,7 @@ KEEP_AUTOFIRE     EQU 19         ; AUTO FIRE, 0 OFF / 1 ON (the block is its onl
                                  ; coin-op item and CONFIGURE's toggle it and seal the block again,
                                  ; Keep_Seal; iocs.asm reads it; power-on: the soft DIP's default)
 KEEP_KENTRY       EQU 20         ; the stage byte (STAGE and ACCHO) when kakushi last opened; 21: 0
-KEEP_SUM          EQU 22         ; word: the sum of the words KEEP_LEVEL .. KEEP_KENTRY
+KEEP_SUM          EQU 22         ; word: the sum of the words KEEP_LEVEL .. KEEP_KENTRY and KEEP_FULLVIEW
 KEEP_SCORE_SUM    EQU 24         ; word: the ranking's mark (v1.10 Plan 5 Task 8, the pre-flight's
                                  ; F3): the sum of the score table's 120 words in place (GV_SCORE_TABLE)
                                  ; and KEEP_HI's two (Score_Sum); with the block valid, every resume
@@ -295,7 +305,11 @@ KEEP_SCORE_SUM    EQU 24         ; word: the ranking's mark (v1.10 Plan 5 Task 8
                                  ; it out) and puts KEEP_HI back as the HUD's HI; else the snapshot's
 KEEP_HI           EQU 26         ; long: the HUD's HI (GV_SCORE_HI, $4A0A6) as the last save found it
                                  ; (Keep_Save: title mode only, so a demo's raise is never kept)
-KEEP_SIZE         EQU 32         ; (30-31 spare)
+KEEP_FULLVIEW     EQU 30         ; FULL VIEW, 0 OFF / 1 ON (the FULL VIEW plan's Task 2; the block is its
+                                 ; only home: CONFIGURE's line toggles it and seals the block again;
+                                 ; sprites.asm Bg_Ask reads it; power-on: the soft DIP's default); 31: 0.
+                                 ; The bytes were spare, 0, before: such a block is valid, OFF
+KEEP_SIZE         EQU 32         ; (31 spare, kept 0)
 SHIM_KEEP_END     EQU SHIM_KEEP+KEEP_SIZE
 KEEP_MAGIC_VALUE  EQU $4B454550  ; "KEEP"
 
@@ -415,7 +429,7 @@ SHIM_TEXT_COLS    EQU SHIM_FLASH_MAP+32  ; long (fix round 4; $10E1D0 since the 
 SHIM_TEXT_COLS_END EQU $0010E1D4 ; (v1.10 Plan 2's free range ended here: none of it is left; v1.10
                                  ; Plan 4 Task 6 freed v0.10's SHIM_SND_FXPTR: RES_FREE0, above,
                                  ; 84 bytes since the co-op plan's Tasks 2, 4, 9 and 9b took the rest, RES_FREE1
-                                 ; and PB_PAL; 14 more are reclaimable from dead v0.10 state:
+                                 ; and PB_PAL; 12 more are reclaimable from dead v0.10 state:
                                  ; docs/notes/shim.md "The port reserve")
 
 ; ==============================================================================
@@ -483,6 +497,10 @@ PB_BG             EQU 52             ; word: nonzero for a play list (v0.10: the
                                      ; words its xsp_wpoke set; v1.10 Plan 3 Task 10: 1 when
                                      ; xsp_out2 gave a param -- the play loop's scroll block --
                                      ; else 0: Spr_Build)
+PB_FULL           EQU PB_BG          ; byte, that word's high one (FULL VIEW Task 3): the list's mode, 0
+                                     ; or, a play list built squeezed, PB_FULL_ON (view.asm
+                                     ; View_Build; Spr_Build's write of PB_BG clears it)
+PB_FULL_ON        EQU $80
 PB_LINE           EQU 54             ; word: the places a band has for objects and text
                                      ; (SPR_LINE_OBJ, or SPR_LINE_OBJ_OVL: Spr_Build)
 PB_HUDF           EQU 56             ; word: nonzero when the HUD's cells follow the list's view
@@ -542,7 +560,13 @@ SPR_PIPE_BYTES    EQU SHIM_SPR_PIPE_END-SHIM_EXT_LO
 ; 1-32 page 1's chains (left half 1-16, right 17-32), SPR_BG_OVL_FIRST .. the overlay sprites
 ; (BG_OVL's tiles, over their base: in front of page 1, behind page 0), then page 0's chains (left,
 ; right: sprites.asm BG_P0_SPR), SPR_OBJ_FIRST .. SPR_OBJ_END - 1 the objects, TEXT_SPR_FIRST ..
-; 380 the text (text.asm). The hardware draws at most 96 on a line, the higher numbers in front.
+; 380 the text (text.asm). The hardware draws at most 96 on a line, the higher numbers in front, and
+; only the sprites 1-380 (SPR_HW_LAST): one above is never drawn, whatever its words say.
+; Those are LAYOUT_OFF's numbers. LAYOUT_ON (FULL VIEW Task 1, docs/notes/v110-fullview.md): each
+; chain is two half chains of 16 sprites of 16 tiles, so page 1's take 1-64, the overlay sprites
+; SPR_BG_OVL_ON (65) .. 97, page 0's 98-161, the objects SPR_OBJ_FIRST_ON (162) .. SPR_OBJ_END - 1:
+; 192 of them. The objects' end and the text's numbers are the same in both (objects are numbered down
+; from the end). SHIM_BG_LAYOUT names the one in VRAM; it changes only in Bg_Layout.
 SPR_BG_FIRST      EQU 1
 SPR_BG_COUNT      EQU 64             ; the four chains (v1.10 Plan 3 Task 8: a page's two halves)
 SPR_BG_OVL_FIRST  EQU SPR_BG_FIRST+32
@@ -551,6 +575,21 @@ SPR_BG_OVL_COUNT  EQU BG_OVL_SLOTS   ; 33 overlay sprites: the most BG_OVL tiles
 SPR_OBJ_FIRST     EQU SPR_BG_FIRST+SPR_BG_COUNT+SPR_BG_OVL_COUNT    ; 98
 SPR_OBJ_END       EQU 354            ; = TEXT_SPR_FIRST
 SPR_OBJ_MAX       EQU SPR_OBJ_END-SPR_OBJ_FIRST       ; 256
+SPR_HW_LAST       EQU 380            ; the last sprite number the hardware draws
+LAYOUT_OFF        EQU 0
+LAYOUT_ON         EQU 1
+LAYOUT_NEW_BIT    EQU 7              ; (of the high byte)
+LAYOUT_MARK_BIT   EQU 1              ; (of the high byte)
+SPR_BG_COUNT_ON   EQU 2*SPR_BG_COUNT                  ; 128: eight half chains of 16
+SPR_BG_OVL_ON     EQU SPR_BG_FIRST+SPR_BG_COUNT_ON/2  ; 65
+SPR_OBJ_FIRST_ON  EQU SPR_BG_FIRST+SPR_BG_COUNT_ON+SPR_BG_OVL_COUNT ; 162
+SPR_OBJ_MAX_ON    EQU SPR_OBJ_END-SPR_OBJ_FIRST_ON    ; 192: the most objects a list keeps
+SPR_SHIP_PIECES   EQU 4              ; the most sprites the ship is made of (two, or four: xobj_set)
+SPR_SHIP_PT       EQU 524            ; the ships' pieces' first pattern (either player's), and how many
+SPR_SHIP_PTS      EQU 37
+SPR_SHIP_PRIO     EQU $3A            ; the priority of the ship (its first) and its shots, behind the
+                                     ; bullets, beams, missiles and smoke of $3F-$3B
+SPR_SHIP_RES      EQU 32             ; a squeezed list: the most of the 192 kept for that priority
 SPR_LINE_MAX      EQU 96             ; the hardware's sprites per line
 SPR_LINE_BG       EQU 32             ; chain sprites on a line: one chain of each page (a half)
 SPR_LINE_OVL      EQU 5              ; overlay sprites on a line at most (map 0's bound: 3 of page
@@ -641,6 +680,11 @@ TEXT_SPR_FIRST    EQU 354        ; 354..380 (text.asm checks: the last one is sp
 TEXT_SPR_LINE_TOP EQU 112        ; field row 14's top line
 TEXT_SPR_LINE_END EQU 144        ; field row 16's sprites end 16 lines below line 128
 TEXT_SPR_ROW_MAX  EQU 17
+TEXT_FULL_TOP     EQU TEXT_SPR_LINE_TOP*7/8      ; a squeezed picture's text sprites: screen lines 98 ..
+TEXT_FULL_END     EQU (TEXT_SPR_LINE_END-16)*7/8+16 ; .. 127 (row 14's 98-113, row 16's 112-127)
+FULL_TEXT_ROWS    EQU 2          ; a squeezed picture's field text on the fix layer: fix row = text row + 2 - this
+                                 ; (FULL VIEW Task 5: the text's rows 8-23 centred on the screen; its text
+                                 ; sprites keep to the squeezed field: text.asm TEXT_SPR_CELLS_FULL)
 
 ; --- the two-player co-op (two-player plan, coop.asm): cleared at every resume (in SHIM_HIGH_LO ..
 ; SHIM_HIGH_HI) and, SHIM_COOP_PAD and SHIM_COOP_START2 aside, at every game's setup (Coop_Setup:
@@ -888,8 +932,10 @@ FAULT_WAIT_MASKED EQU $5741      ; "WA": a shim wait with VBlank masked by the c
 ;                    what the co-op plan's Tasks 2, 4, 9 and 9b took)
 ;   $10E0BA-$10E0C3  _ADPCMSNS's busy model (SHIM_SE_BUSY .. SHIM_SE_SMPF: iocs.asm, sound.asm)
 ;   $10E0C4-$10E0CB  the BIOS layer's state (SHIM_BIOS_MODE .. SHIM_DEMO_LEFT: bios.asm)
-;   $10E0CC-$10E0D3  the title hook's state (SHIM_TITLE_STATE .. SHIM_TITLE_COIN: title.asm)
-;   $10E0D4-$10E0D5  the kakushi code's window (SHIM_TITLE_KWAIT: title.asm; a spare byte)
+;   $10E0CC-$10E0D3  the title hook's state (SHIM_TITLE_STATE .. SHIM_TITLE_COIN: title.asm) and, in it,
+;                    the sprite layout ($10E0D0, SHIM_BG_LAYOUT: sprites.asm)
+;   $10E0D4-$10E0D5  the kakushi code's window (SHIM_TITLE_KWAIT: title.asm); the picture's mode
+;                    (SHIM_FULL: sprites.asm)
 ;   $10E0D6-$10E0D9  XSP's frame count (SHIM_XSP_OUTS: xsp.asm)
 ;   $10E0DA-$10E0DD  the palette upload's spread (SHIM_PAL_PEND, SHIM_PAL_POS: palette.asm)
 ;   $10E0DE-$10E1AD  the background's cell ring and overlay sprites (SHIM_BG_RING ..
@@ -955,8 +1001,8 @@ RES_MEETS macro
     RES_MEETS SHIM_BIOS_END, SHIM_TITLE_STATE
     RES_MEETS SHIM_TITLE_COIN+2, SHIM_TITLE_END
     RES_MEETS SHIM_TITLE_END, SHIM_TITLE_KWAIT
-    RES_MEETS SHIM_TITLE_KWAIT+1, SHIM_TITLE_KSPARE
-    RES_MEETS SHIM_TITLE_KSPARE+1, SHIM_KWAIT_END
+    RES_MEETS SHIM_TITLE_KWAIT+1, SHIM_FULL
+    RES_MEETS SHIM_FULL+1, SHIM_KWAIT_END
     RES_MEETS SHIM_KWAIT_END, SHIM_XSP_OUTS
     RES_MEETS SHIM_XSP_OUTS+4, SHIM_PAL_PEND
     RES_MEETS SHIM_PAL_PEND+2, SHIM_PAL_POS
@@ -1001,7 +1047,7 @@ RES_MEETS macro
     RES_MEETS SHIM_COOP_P2KEY+1, SHIM_HIGH_HI
     RES_MEETS SHIM_HIGH_HI, SHIM_IOSH
     RES_MEETS SHIM_BOOT_SP, SHIM_KEEP
-    if KEEP_SUM+2>KEEP_SIZE
+    if (KEEP_SUM+2>KEEP_SIZE)|(KEEP_FULLVIEW!=KEEP_HI+4)|(KEEP_FULLVIEW+2>KEEP_SIZE)
     fail "the preserved block's fields (shim.inc KEEP_*) are past KEEP_SIZE"
     endif
     RES_MEETS SHIM_KEEP_END, STACK_LO

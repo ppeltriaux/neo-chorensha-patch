@@ -40,6 +40,9 @@ VRAM_SCB1       EQU $0000       ; sprite tile maps: 64 words per sprite (tile, a
 VRAM_FIX        EQU $7000       ; fix map: 40 columns x 32 rows, column-major (32 words a column)
 VRAM_FIX_SIZE   EQU $0500       ; visible rows: 2-29 (224 lines)
 VRAM_SCB2       EQU $8000       ; shrink: $0FFF = full size
+SCB2_NORMAL     EQU $0FFF       ; SCB2: full size
+SCB2_FULL       EQU $0FDF       ; ... horizontal full, vertical $DF: 224 of 256 lines (FULL VIEW;
+                                ; tools/fullview.py SCB2_FULL)
 VRAM_SCB3       EQU $8200       ; (496 - y) << 7 | sticky << 6 | height in tiles (0 = not drawn)
 VRAM_SCB4       EQU $8400       ; x << 7
 SPR_Y_BASE      EQU 496         ; SCB3 Y field = SPR_Y_BASE - screen line (9 bits)

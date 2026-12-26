@@ -38,7 +38,7 @@ The cabinet's four groups (v1.10 Plan 5; on in the cart as it ships, make link
 GROUPS=presentation,sound,title,autofire,kakushi,demo; docs/notes/v110-cabinet.md, its map): title
 (TITLE_CODE's title-menu edits, TITLE_HOOKS' Title_Hook sites, the settings' SHIM_VARS: the coin-op
 title and its credits, the BIOS hand-over's title side, CREDITS, the title less its exit), autofire
-(TITLE_CODE's CONFIGURE edits with CONFIG_ROWS, TITLE_HOOKS' Config_Hook sites: CONFIGURE's nine
+(TITLE_CODE's CONFIGURE edits with CONFIG_ROWS, TITLE_HOOKS' Config_Hook sites: CONFIGURE's ten
 lines, AUTO FIRE in SCREEN's place, the burst every 12 steps), kakushi (TITLE_CODE's gate and menu
 edits, Title_Hook's two sites there: the v0.10 port's code on CONFIGURE, v1.10's own gate closed,
 SAVE DEMO.REP gone) and demo (five SHIM_VARS: the BIOS's demo played by the game from DEMO.REP,
@@ -315,35 +315,41 @@ TITLE_CODE = {
 }
 # CONFIGURE (v1.10 Plan 5 Task 3, group autofire; docs/notes/v110-cabinet.md "The hook plan",
 # src/shim/config.asm): the original's thirteen lines less SCREEN, XSP MODE, the XSP and the
-# stick rotation options and the SELECT option, AUTO FIRE (ours) in SCREEN's place, the rest closed up in the
-# original's order (config_port_rows). The menu is renumbered, not skipped: the cursor's three
-# limits at 8 (eight items and exit) and the dispatch's entries 2-8 the kept handlers', so the
-# cursor's d3 is the port's line and its rows, (d3 + 3) x 2, the closed-up rows with no edit; the
-# five's handlers are never reached (entries 9-12 never read). The five's value prints are nops
-# (their pushes stay: the loop pops them), SCREEN's number print too (AUTO FIRE's value is
-# Config_Hook's, TITLE_HOOKS below), and SCREEN's handler's rest a bra back to the loop ($4A0FA never
-# written, the CRTC set-up $4676 never called). The labels are one string printed every pass:
+# stick rotation options and the SELECT option, AUTO FIRE (ours) in SCREEN's place and FULL VIEW (ours,
+# the FULL VIEW plan's Task 2) in XSP MODE's, the rest closed up in the original's order
+# (config_port_rows). The menu is renumbered, not skipped: the cursor's three limits at 9 (nine items
+# and exit), the dispatch's entries 0-2 as they are and 3-9 the kept handlers', so the cursor's d3 is
+# the port's line and its rows, (d3 + 3) x 2, the closed-up rows with no edit; the handlers of the
+# other three are never reached (entries 10-12 never read). The five's value prints are nops (their
+# pushes stay: the loop pops them; AUTO FIRE's and FULL VIEW's values are Config_Hook's, TITLE_HOOKS
+# below), and what follows the hook in SCREEN's and XSP MODE's handlers a bra back to the loop ($4A0FA
+# and $4A100 never written, the CRTC set-up $4676 and xsp_mode never called). The labels are one
+# string printed every pass:
 # Config_Hook prints its kept lines on their port rows (TITLE_HOOKS). The dispatch's entries are a
 # jump table's words (TITLE_DATA: data inside the code, offsets from its base, no relocation).
 CONFIG_DISPATCH = 0x25EE              # the dispatch's 13 words (v110.CABINET config_dispatch)
 _CONFIG_CODE = {
     0x2422: ("4e71", "CONFIGURE: SCREEN's number print jsr (a6) -> nop (AUTO FIRE's value is "
              "Config_Hook's, from $240E; the print's pushes stay, popped at $2424)"),
-    0x243C: ("4e71", "CONFIGURE: XSP MODE's value print jsr (a6) -> nop (its line gone)"),
+    0x243C: ("4e71", "CONFIGURE: XSP MODE's value print jsr (a6) -> nop (FULL VIEW's value is "
+             "Config_Hook's, from $240E)"),
     0x2456: ("4e71", "CONFIGURE: XSP's rotation option's value print jsr (a3) -> nop (its line gone)"),
     0x2470: ("4e71", "CONFIGURE: the stick rotation option's value print jsr (a3) -> nop (its line gone)"),
     0x24AE: ("4e71", "CONFIGURE: the SELECT option's value print jsr (a3) -> nop (its line gone)"),
     0x2636: ((Orig(0x2702, 3), "ec"), "CONFIGURE: SCREEN's handler's rest, bne.b $2656; addq.w "
              "#1,d1 -> bra.w $2624 (the loop; Config_Hook at $2632 toggled AUTO FIRE): $4A0FA never "
              "written, the CRTC set-up $4676 never called"),
-    0x259A: ((Orig(0x259A, 3), "08"), "CONFIGURE: cmp.w #$C,d3 -> #8 (the cursor's Down wrap; "
-             "ble.b over the clr.w d3 follows): eight items and exit, line 8"),
-    0x25D4: ("7608", "CONFIGURE: moveq #$C,d3 -> #8 (the cursor's Up wrap, from line 0: to exit)"),
-    0x25DA: ((Orig(0x25DA, 3), "08"), "CONFIGURE: the dispatch's range check cmp.w #$C,d3 -> #8"),
-    0x25F2: ((Orig(CONFIG_DISPATCH + 2 * 5, 2), Orig(CONFIG_DISPATCH + 2 * 7, 12)),
-             "CONFIGURE: the dispatch's entries 2-8 (data: offsets from $25EE) -> the original's "
+    0x267C: ((Orig(0x2702, 3), "a6"), "CONFIGURE: XSP MODE's handler's rest, bne.b $269E; addq.w "
+             "#1,d1 -> bra.w $2624 (the loop; Config_Hook at $2678 toggled FULL VIEW): $4A100 never "
+             "written, xsp_mode never called"),
+    0x259A: ((Orig(0x259A, 3), "09"), "CONFIGURE: cmp.w #$C,d3 -> #9 (the cursor's Down wrap; "
+             "ble.b over the clr.w d3 follows): nine items and exit, line 9"),
+    0x25D4: ("7609", "CONFIGURE: moveq #$C,d3 -> #9 (the cursor's Up wrap, from line 0: to exit)"),
+    0x25DA: ((Orig(0x25DA, 3), "09"), "CONFIGURE: the dispatch's range check cmp.w #$C,d3 -> #9"),
+    0x25F4: ((Orig(CONFIG_DISPATCH + 2 * 5, 2), Orig(CONFIG_DISPATCH + 2 * 7, 12)),
+             "CONFIGURE: the dispatch's entries 3-9 (data: offsets from $25EE) -> the original's "
              "5 and 7-12: the swap, MUTE SE, MUTE BGM, SE TEST, MUSIC TEST, the score reset, exit "
-             "(entries 9-12 never read)"),
+             "(entry 2 XSP MODE's own, FULL VIEW's hook in it; entries 10-12 never read)"),
 }
 TITLE_CODE.update(_CONFIG_CODE)
 # kakushi (v1.10 Plan 5 Task 4, group kakushi; docs/notes/v110-cabinet.md "The hook plan",
@@ -377,7 +383,7 @@ TITLE_CODE.update(_KAKUSHI_EDITS)
 # from the base to a handler's first instruction inside CONFIGURE or kakushi; checked as such, the
 # original's words and the new ones: tests/tools/test_link.py test_config_sites_are_v110,
 # test_kakushi_save_line_gone)
-TITLE_DATA = {0x25F2: CONFIG_DISPATCH, 0x2D78: KAKUSHI_TRIGGERS}
+TITLE_DATA = {0x25F4: CONFIG_DISPATCH, 0x2D78: KAKUSHI_TRIGGERS}
 
 
 def kakushi_port_rows(menu=None):
@@ -389,12 +395,17 @@ def kakushi_port_rows(menu=None):
     return {n: menu[0][2] + 2 * i for i, n in enumerate(names + ["exit"])}
 
 
+# The port's own lines in CONFIGURE: {the original's item whose place it takes: its name}
+CONFIG_OURS = {"screen": "autofire", "xsp_mode": "fullview"}
+
+
 def config_port_rows(menu=None):
     """CONFIGURE's lines on the port: {name: text row}, in the original's order (v110.CONFIG_MENU)
-    less the lines the port drops (kept False), AUTO FIRE ("autofire") in SCREEN's place, then
-    "exit"; line i on the original's first row + 2 i (the cursor's row, (d3 + 3) x 2)."""
+    less the lines the port drops (kept False), the port's own in the places CONFIG_OURS names (AUTO
+    FIRE in SCREEN's, FULL VIEW in XSP MODE's), then "exit"; line i on the original's first row + 2 i
+    (the cursor's row, (d3 + 3) x 2)."""
     menu = v110.CONFIG_MENU if menu is None else menu
-    names = [("autofire" if m[0] == "screen" else m[0]) for m in menu if m[5] or m[0] == "screen"]
+    names = [CONFIG_OURS.get(m[0], m[0]) for m in menu if m[5] or m[0] in CONFIG_OURS]
     return {n: menu[0][2] + 2 * i for i, n in enumerate(names + ["exit"])}
 
 
@@ -421,9 +432,10 @@ for _at, (_y, _to, _what) in CONFIG_ROWS.items():
 #     last, d7 the idle count): the credits, START, the coin-op menu, the countdown;
 #   * the redraw's menu print (`pea $D.w`, the x of the game's one string): Title_Hook pushes 13,
 #     prints the string's lines on rows 20-26 itself (where credits are counted: none at 0 credits,
-#     its third line AUTO FIRE ON / OFF with credits) and gives the game's printer an empty string;
+#     with credits five on rows 18-26, AUTO FIRE and FULL VIEW OFF / ON for its third) and gives the game's printer an empty string;
 #   * the cursor's two draws (`pea $5.w`, its character: the redraw's and the moved cursor's):
-#     Title_Hook pushes 5, or 0 (a blank cell) where credits are counted and none is in.
+#     Title_Hook pushes 5, or 0 (a blank cell) where credits are counted (with one in it draws the
+#     cursor itself, on its five items' rows).
 # at -> (size, label, why). Only 4-byte instructions with no relocation word under them.
 TITLE_HOOKS = {
     0x2EBE: (4, "Title_Hook",
@@ -440,18 +452,22 @@ TITLE_HOOKS = {
     0x2F10: (4, "Title_Hook",
              "title loop: pea $5.w (the moved cursor's character) -> jsr HOOKJT_Title_Hook.w: the "
              "same"),
-    # CONFIGURE's hook (v1.10 Plan 5 Task 3, group autofire, src/shim/config.asm): one label at three
+    # CONFIGURE's hook (v1.10 Plan 5 Task 3, group autofire, src/shim/config.asm): one label at four
     # sites, told apart by the return address
     0x23E2: (4, "Config_Hook",
              "CONFIGURE pass: pea $8.w (the labels' x) -> jsr HOOKJT_Config_Hook.w: pushes 8, prints "
-             "the kept lines of the game's string on their port rows (SCREEN's as AUTO FIRE, ours) "
-             "and replaces the string pushed at $23D8 by an empty one"),
+             "the kept lines of the game's string on their port rows (SCREEN's as AUTO FIRE, XSP "
+             "MODE's as FULL VIEW, ours) and replaces the string pushed at $23D8 by an empty one"),
     0x240E: (4, "Config_Hook",
              "CONFIGURE pass: pea $4.w (SCREEN's digits) -> jsr HOOKJT_Config_Hook.w: pushes 4, draws "
-             "AUTO FIRE's value, OFF / ON (ours; SCREEN's number print at $2422 a nop)"),
+             "AUTO FIRE's and FULL VIEW's values, OFF / ON (ours; the number prints at $2422 and "
+             "$243C nops)"),
     0x2632: (4, "Config_Hook",
              "CONFIGURE: SCREEN's handler, cmp.w #6,d0 -> jsr HOOKJT_Config_Hook.w: Right, Left or A "
              "(d0 6, 4, 1) toggle AUTO FIRE (the preserved block's byte, sealed); bra.w $2624 follows"),
+    0x2678: (4, "Config_Hook",
+             "CONFIGURE: XSP MODE's handler, cmp.w #6,d0 -> jsr HOOKJT_Config_Hook.w: Right, Left or A "
+             "toggle FULL VIEW, as AUTO FIRE; bra.w $2624 follows"),
     # kakushi's (v1.10 Plan 5 Task 4, group kakushi, src/shim/title.asm): Title_Hook's label, told
     # apart by the return address (one jump-table slot)
     0x3068: (4, "Title_Hook",
@@ -633,11 +649,11 @@ BUILD_STUBS = {
 TABLE_SHA1 = {
     "io_code": "da39a3ee5e6b4b0d3255bfef95601890afd80709",      # empty (v1.10 Plan 2 Task 5)
     "build_code": "542165dc957e96db0d57df9fd2eed478c85f688f",
-    "title_code": "c9122134e9c447a9113c7447c26595a04d459f1e",    # the wrap (Plan 5 Task 2),
+    "title_code": "ede017d58353c693c2be3271332adea4d44ae0d5",    # the wrap (Plan 5 Task 2),
                                                                   # CONFIGURE's edits and rows (Task 3),
                                                                   # kakushi's gate and menu (Task 4)
-    "title_hook": "09d98aa1a949f3266fdf308ee0097f28ec163e3c",    # Title_Hook's four sites (Task 2),
-                                                                  # Config_Hook's three (Task 3),
+    "title_hook": "f045e0e517d1d41371d410098e8ec65f098df756",    # Title_Hook's four sites (Task 2),
+                                                                  # Config_Hook's four (Task 3),
                                                                   # kakushi's gate and labels (Task 4)
     "game_hook": "81b41fcf8219287e12f83613a8a334178bd64101",    # v110.COOP["sites_sha1"] (the co-op
                                                                   # plan's Task 2; the item, Task 6;
@@ -870,8 +886,9 @@ SHIM_VARS = {
 #          lines). The one screen whose HUD cells follow its view (the list's PB_HUDF; text.asm
 #          Text_VRow: row 1 is a HUD row, off the top with the field)
 #   TITLE  the title menu ($2DAC up to $30AA, the next function): the menu's four lines on rows 20-26
+#          (five on rows 18-26 where credits are counted: AUTO FIRE and FULL VIEW, 2026-12-27)
 #          (exit gone, Plan 5 Task 2; the coin-op MVS's INSERT COIN, TIME and CREDIT among them;
-#          CONTINUE's cursor): lines 160-215, view 0 -- the logo whole from line 8 under the HUD's
+#          CONTINUE's cursor): lines 144-215, view 0 -- the logo whole from line 8 under the HUD's
 #          row 0. Its list stays on through CONTINUE
 # game.inc: SCREEN_<name>_LO / _HI (P-ROM addresses), SCREEN_<name>_VIEW (view.asm View_Fixed),
 # SCREEN_NAME_HUD. fixed_views() checks the sites against the program and the views, and that no
@@ -901,7 +918,7 @@ def _rows(first, last):
 
 FIXED_VIEWS = {"NAME": (0x132C, 0x22B6, view_for(*_rows(4, 30)), (0x1378, 0x137A, 0x18DE, 0x1F96, 0x1F98),
                         True),
-               "TITLE": (0x2DAC, 0x30AA, view_for(*_rows(20, 26)), (0x2DD8, 0x2DDA, 0x2E18, 0x3002, 0x3028),
+               "TITLE": (0x2DAC, 0x30AA, view_for(*_rows(18, 26)), (0x2DD8, 0x2DDA, 0x2E18, 0x3002, 0x3028),
                          False)}
 XSP_OUT = 0x2CF40                     # v110.XSP_ENTRIES' xsp_out
 TEXT_CLEAR = 0x2F2AA                  # the text clear (SHIM_ENTRIES TextClear)
@@ -913,8 +930,9 @@ TEXT_CLEAR = 0x2F2AA                  # the text clear (SHIM_ENTRIES TextClear)
 # view. name -> (the clear's call site, a `jsr (aN)` with aN loaded with the text clear in the same
 # function, or `jsr $2F2AA.l`; the view; the HUD following it). game.inc: SCREEN_RELIST_<name>_RET
 # (the return address in P-ROM), _VIEW, _HUD.
-#   CONFIG   CONFIGURE ($238C; its opening clear $2396, a4 from $2390): its header (row 3) and nine
-#            lines to exit on row 22 (Plan 5 Task 3): lines 24-183, view 0 (2026-11-30: 24, its rows
+#   CONFIG   CONFIGURE ($238C; its opening clear $2396, a4 from $2390): its header (row 3) and ten
+#            lines to exit on row 24 (FULL VIEW Task 2; nine to row 22 before): lines 24-199, view 0
+#            (2026-11-30: 24, its rows
 #            3-30; the logo's top hidden)
 #   CREDITS  CREDITS ($294A; its clear $294E): rows 8-27, lines 64-223, view 8 -- the logo's top 8
 #            lines under the HUD's row 0 (2026-11-30: the title's 16, the logo's top 8 lines hidden)
@@ -926,7 +944,7 @@ TEXT_CLEAR = 0x2F2AA                  # the text clear (SHIM_ENTRIES TextClear)
 #            settings on rows 26-30: lines 16-247, which view_for refuses; at 16, its view of
 #            2026-11-30 (the user's ruling: a debug menu), rows 29-30 (the build's last two settings)
 #            stay below the screen
-RELISTS = {"CONFIG": (0x2396, view_for(*_rows(3, 22)), False),
+RELISTS = {"CONFIG": (0x2396, view_for(*_rows(3, 24)), False),
            "TITLE": (0x2E2C, FIXED_VIEWS["TITLE"][2], False),
            "CREDITS": (0x294E, view_for(*_rows(8, 27)), False),
            "RANKING": (0x2F90, view_for(*_rows(5, 28)), False),
@@ -2463,7 +2481,7 @@ def render_inc(r):
         L.append(_equ("GV_" + name, r["shim_vars"][name]))
     if r["groups"].get("autofire"):
         L += ["", "; --- CONFIGURE's lines on the port (link.py config_port_rows, group autofire): the",
-              ";     text row of each, in the original's order less the five the port drops"]
+              ";     text row of each, in the original's order, the port's own (CONFIG_OURS) in it"]
         L += [_equ("CONFIG_ROW_" + n.upper(), y) for n, y in config_port_rows().items()]
     if r["groups"].get("kakushi"):
         L += ["", "; --- kakushi's lines on the port (link.py kakushi_port_rows, group kakushi): the text",

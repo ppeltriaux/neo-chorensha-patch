@@ -425,8 +425,9 @@ CABINET = {
     "kakushi_save_call": 0x2D38, "kakushi_exit": 0x2D96,
 }
 # CONFIGURE's items in menu order: (name, variable, row, lowest, highest, kept by the port). The
-# swap's row has no label: its value (the key line) is printed at the labels' x. SCREEN's row is
-# AUTO FIRE's in the port. init_score's variable is the CONTINUE block's first long (cleared; the
+# swap's row has no label: its value (the key line) is printed at the labels' x. SCREEN's place is
+# AUTO FIRE's in the port, XSP MODE's FULL VIEW's (link.py CONFIG_OURS). init_score's variable is the
+# CONTINUE block's first long (cleared; the
 # table copied back and saved).
 CONFIG_MENU = [
     ("level", 0x4A0F8, 6, 0, 1, True),
@@ -525,10 +526,11 @@ CABINET_SITES = {
     # group autofire: CONFIGURE (Task 3)
     0x23E2: (4, "TITLE_HOOKS", "autofire", "code",
              "config_labels: pea $8.w (the labels' x) -> Config_Hook: pushes 8, prints the kept lines "
-             "of the game's string on their port rows (SCREEN's as AUTO FIRE) and replaces the "
-             "string pushed at $23D8 by an empty one"),
+             "of the game's string on their port rows (SCREEN's as AUTO FIRE, XSP MODE's as FULL "
+             "VIEW) and replaces the string pushed at $23D8 by an empty one"),
     0x240E: (4, "TITLE_HOOKS", "autofire", "code",
-             "autofire_value: pea $4.w (SCREEN's digits) -> Config_Hook: pushes 4, draws ON / OFF"),
+             "autofire_value: pea $4.w (SCREEN's digits) -> Config_Hook: pushes 4, draws AUTO FIRE's and "
+             "FULL VIEW's ON / OFF"),
     0x2422: (2, "TITLE_CODE", "autofire", "code", "autofire_print: jsr (a6) (SCREEN's number) -> nop"),
     0x243C: (2, "TITLE_CODE", "autofire", "code", "xsp_mode_value: jsr (a6) -> nop"),
     0x2456: (2, "TITLE_CODE", "autofire", "code", "xsp_vertical_value: jsr (a3) -> nop"),
@@ -540,17 +542,23 @@ CABINET_SITES = {
     0x2636: (4, "TITLE_CODE", "autofire", "code",
              "autofire_rest: bne.b $2656; addq.w #1,d1 -> bra.w $2624: SCREEN's rest dead ($4A0FA "
              "never written, the CRTC set-up $4676 never called)"),
-    0x259A: (4, "TITLE_CODE", "autofire", "code", "config_wrap: cmp.w #$C,d3 -> #8 (8 items, exit 8)"),
-    0x25D4: (2, "TITLE_CODE", "autofire", "code", "config_wrap_up: moveq #$C,d3 -> #8"),
-    0x25DA: (4, "TITLE_CODE", "autofire", "code", "config_range: the dispatch's cmp.w #$C,d3 -> #8"),
-    0x25F2: (14, "TITLE_CODE", "autofire", "table",
-             "config_dispatch: the table's entries 2-8 -> the swap, MUTE SE, MUTE BGM, SE TEST, MUSIC "
-             "TEST, the score reset, exit (offsets from $25EE; entries 9-12 never read)"),
-    0x248E: (2, "CONFIG_ROWS", "autofire", "row", "config_row: the swap's line 16 -> 10"),
-    0x24C2: (2, "CONFIG_ROWS", "autofire", "row", "config_row: MUTE SE's value 20 -> 12"),
-    0x24E0: (2, "CONFIG_ROWS", "autofire", "row", "config_row: MUTE BGM's value 22 -> 14"),
-    0x24F6: (2, "CONFIG_ROWS", "autofire", "row", "config_row: SE TEST's value 24 -> 16"),
-    0x250C: (2, "CONFIG_ROWS", "autofire", "row", "config_row: MUSIC TEST's value 26 -> 18"),
+    0x2678: (4, "TITLE_HOOKS", "autofire", "code",
+             "fullview_handler: cmp.w #6,d0 (XSP MODE's handler) -> Config_Hook: Right, Left or A "
+             "toggle FULL VIEW (the FULL VIEW plan's Task 2)"),
+    0x267C: (4, "TITLE_CODE", "autofire", "code",
+             "fullview_rest: bne.b $269E; addq.w #1,d1 -> bra.w $2624: XSP MODE's rest dead ($4A100 "
+             "never written, xsp_mode never called)"),
+    0x259A: (4, "TITLE_CODE", "autofire", "code", "config_wrap: cmp.w #$C,d3 -> #9 (9 items, exit 9)"),
+    0x25D4: (2, "TITLE_CODE", "autofire", "code", "config_wrap_up: moveq #$C,d3 -> #9"),
+    0x25DA: (4, "TITLE_CODE", "autofire", "code", "config_range: the dispatch's cmp.w #$C,d3 -> #9"),
+    0x25F4: (14, "TITLE_CODE", "autofire", "table",
+             "config_dispatch: the table's entries 3-9 -> the swap, MUTE SE, MUTE BGM, SE TEST, MUSIC "
+             "TEST, the score reset, exit (offsets from $25EE; entries 10-12 never read)"),
+    0x248E: (2, "CONFIG_ROWS", "autofire", "row", "config_row: the swap's line 16 -> 12"),
+    0x24C2: (2, "CONFIG_ROWS", "autofire", "row", "config_row: MUTE SE's value 20 -> 14"),
+    0x24E0: (2, "CONFIG_ROWS", "autofire", "row", "config_row: MUTE BGM's value 22 -> 16"),
+    0x24F6: (2, "CONFIG_ROWS", "autofire", "row", "config_row: SE TEST's value 24 -> 18"),
+    0x250C: (2, "CONFIG_ROWS", "autofire", "row", "config_row: MUSIC TEST's value 26 -> 20"),
     # group kakushi: its menu (Task 4)
     0x29E4: (4, "TITLE_HOOKS", "kakushi", "code",
              "kakushi_labels: pea $7.w (the labels' x) -> Title_Hook: pushes 7, prints the game's "

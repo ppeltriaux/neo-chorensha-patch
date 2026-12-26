@@ -1,15 +1,17 @@
-# Neo-Chorensha 2026-12-18 (899b2ca)
+# Neo-Chorensha 2026-12-27 (4cc8fe3)
 
 Neo-Chorensha is Chorensha v1.10, the X68000 shooter by Famibe No Yosshin, on the Neo Geo: the
 original's own program runs on the Neo Geo's 68000, with its graphics, music and sound, the full
 game (seven stages), two players at once, and the ways of a coin-op cabinet (coins and credits,
-the attract demo). There is no WAVES mode in this one. The project page, with videos and
-screenshots:
+the attract demo). FULL VIEW, on by default, shows the whole playfield at once, one or two
+players; it can be set to OFF for the view that scrolls with the ship. There is no WAVES mode in
+this one. The project page, with videos and screenshots:
 https://continuearcade.com/neo-chorensha/
 
 This repository's releases v1.0 to v1.2 build the earlier port, of Chorensha v0.10 (v1.1 and v1.2
 with WAVES, its endless mode), from that game's own disk image; they stay available as those
-releases. This release, v2.0, is for Chorensha v1.10 and needs its disk image, not v0.10's.
+releases. Releases from v2.0 on, this one included, are for Chorensha v1.10 and need its disk
+image, not v0.10's.
 
 This repository is a patch: one command builds the game on your machine from your own copy of
 the original. It holds none of the game (see "What is in the patch").
@@ -86,8 +88,8 @@ MiSTer.
 - the side strips' art (`art/strips/strip.png`), ours.
 
 None of the game, and no demo stream: the game plays its own demo. Where the build checks the
-original's instructions it checks SHA1s, and the 109 bytes that 19 of our edits to the
-program share with the original are copied from your disk at build time; the edits' other 77
+original's instructions it checks SHA1s, and the 112 bytes that 20 of our edits to the
+program share with the original are copied from your disk at build time; the edits' other 78
 bytes are ours. The patch's data holds no 3 bytes in a row of the original program, and its files
 quote none of the game's text.
 

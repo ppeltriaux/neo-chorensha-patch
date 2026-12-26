@@ -187,7 +187,7 @@ Shim_Fault:
     if (GFX_ROM<$8000)
     fail "gfx.inc GFX_DATA: GFX_ROM overlaps the link's tables at $7C00-$7FFF"
     endif
-    if (BG_COLS!=16)|(BG_ROWS!=32)
+    if (BG_COLS!=16)|(BG_ROWS!=32)|(BG_HALF_SPR!=BG_COLS)|(2*BG_HALF_ROWS!=BG_ROWS)
     fail "sprites.asm Bg_Init: the background tile maps are 16 sprites of 32 tiles"
     endif
     if BG_OVL_PER_CELL>1

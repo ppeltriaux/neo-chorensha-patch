@@ -175,8 +175,13 @@ Shim_Resume:
     bsr     Bios_Resume             ; the mode: SHIM_BIOS_MODE, the demo's frames, USER_MODE
     ifd     GRP_title
     cmpi.w  #USER_REQ_TITLE, SHIM_BIOS_MODE
-    bne.s   .fresh                  ; the demo: always the snapshot's settings
+    bne.s   .demo
     bsr     Keep_Restore            ; the title: the settings the preserved block keeps
+    bra.s   .fresh
+.demo:                              ; the demo: always the snapshot's settings, but FULL VIEW (drawing
+    bsr     Keep_Valid              ; alone, its home the block): kept, or before any title its default
+    beq.s   .fresh                  ; (the block stays invalid)
+    bsr     Keep_FullDefault
 .fresh:
     endif
 
@@ -398,8 +403,9 @@ Keep_Valid:
 
 ; KEEP_RANGES: (offset, lowest, highest) of each byte of the block Keep_Restore puts back, as the
 ; menus bound them (v110.CONFIG_MENU, KAKUSHI_MENU: tests/tools/test_neo_cabinet.py
-; test_keep_ranges_are_the_menus'), the stage byte's two nibbles, AUTO FIRE's byte (0 / 1) and the
-; stage byte kakushi last opened on (its word's high byte 0); offset 0 ends.
+; test_keep_ranges_are_the_menus'), the stage byte's two nibbles, AUTO FIRE's byte (0 / 1), the
+; stage byte kakushi last opened on (its word's high byte 0) and FULL VIEW's (0 / 1, the byte after it
+; 0); offset 0 ends.
 KEEP_RANGES:
     dc.b    KEEP_LEVEL, 0, 1
     dc.b    KEEP_SWAP, 0, 1
@@ -418,15 +424,18 @@ KEEP_RANGES:
     dc.b    KEEP_AUTOFIRE, 0, 1
     dc.b    KEEP_KENTRY, 0, $FF
     dc.b    KEEP_KENTRY+1, 0, 0
+    dc.b    KEEP_FULLVIEW, 0, 1
+    dc.b    KEEP_FULLVIEW+1, 0, 0
     dc.b    0
     even
     if (KEEP_KENTRY&1)|(KEEP_SUM!=KEEP_KENTRY+2)|(KEEP_LEVEL!=4)|(KEEP_SCORE_SUM<KEEP_SUM+2)
     fail "resume.asm: the block's words KEEP_LEVEL .. KEEP_KENTRY, then KEEP_SUM, then KEEP_SCORE_SUM"
     endif
 
-; Keep_Sum: d0.w = the sum of the block's words KEEP_LEVEL .. KEEP_KENTRY (a0 = SHIM_KEEP). d1 used.
+; Keep_Sum: d0.w = the sum of the block's words KEEP_LEVEL .. KEEP_KENTRY and KEEP_FULLVIEW (a0 =
+; SHIM_KEEP). d1 used.
 Keep_Sum:
-    moveq   #0, d0
+    move.w  KEEP_FULLVIEW(a0), d0
     moveq   #KEEP_KENTRY, d1
 .add:
     add.w   (a0,d1.w), d0
@@ -470,6 +479,7 @@ Keep_Save:
     move.b  GV_STAGE+1, d0          ; (the stage byte as it is: no change below)
     move.b  d0, KEEP_KENTRY(a0)
     clr.b   KEEP_KENTRY+1(a0)
+    bsr     Keep_FullDefault
     bra.s   .split
 .valid:
     move.b  KEEP_ACCHO(a0), d1      ; the stage byte the last save kept (STAGE, ACCHO) ...
@@ -513,7 +523,7 @@ Keep_Save:
 
 ; Keep_Seal: the block's sum, the ranking's mark (the score table as it lies, with KEEP_HI) and
 ; the magic (a0 = SHIM_KEEP): valid from here. Whatever writes the block's own bytes (title.asm's and
-; CONFIGURE's AUTO FIRE: KEEP_AUTOFIRE) seals it again: in title mode only, as every save (a demo
+; CONFIGURE's AUTO FIRE and FULL VIEW) seals it again: in title mode only, as every save (a demo
 ; never seals: its table, its HI are not the cabinet's to keep). Uses d0-d1.
 Keep_Seal:
     bsr     Keep_Sum
@@ -521,6 +531,22 @@ Keep_Seal:
     bsr.s   Score_Sum
     move.w  d0, KEEP_SCORE_SUM(a0)
     move.l  #KEEP_MAGIC_VALUE, KEEP_MAGIC(a0)
+    rts
+
+; Keep_FullDefault: FULL VIEW's default into KEEP_FULLVIEW (a0 = SHIM_KEEP): the soft DIP's on an MVS (as
+; AUTO FIRE's above), ON elsewhere (the user, 2026-12-27). A power-on's block takes it, and a demo's resume that finds the
+; block invalid (Shim_Resume): the first demo shows the operator's setting. Every register kept.
+Keep_FullDefault:
+    clr.w   KEEP_FULLVIEW(a0)
+    ifd     GRP_autofire
+    tst.b   BIOS_MVS_FLAG
+    beq.s   .on
+    cmpi.b  #1, SOFT_DIP_FULLVIEW
+    bne.s   .off
+.on:
+    move.b  #1, KEEP_FULLVIEW(a0)
+.off:
+    endif
     rts
 
 ; Score_Kept (Shim_Resume, before the game's RAM is set up): Z set when the ranking is kept: the
@@ -647,8 +673,14 @@ Shim_VBlank:
     beq.s   .noflash
     bsr     Flash_Early
     btst    #7, SHIM_FLASH+1        ; (FLASH_WAIT: a walk due -- the cells and the text wait this
-    bne.s   .flashcut               ; VBlank: the flash first, the user's ruling of 2026-11-19 on
-                                    ; review I3; the HUD up to 4 frames late next to a flash)
+    beq.s   .noflash                ; VBlank: the flash first, the user's ruling of 2026-11-19 on
+                                    ; review I3; the HUD up to 4 frames late next to a flash, 6 to
+    tst.b   SHIM_TEXT_HUDANY        ; back-to-back ones) but a HUD cell of play waiting takes the lines the
+    beq.s   .flashcut               ; walk leaves (FULL VIEW Task 5: Text_Room keeps FLASH_LAP_ROOM, a whole
+    tst.w   SHIM_VIEW_PLAY          ; walk, off them; a blank with no new list has some 10 more). Ten digits
+    beq.s   .flashcut               ; changed at once did not fit in the one free blank between two flashes,
+    bsr     Text_Flush              ; and the rest came 8 to 11 frames late at an unlucky phase
+    bra.s   .flashcut
 .noflash:
     bsr     Bg_Flush                ; the background's cells: after the sprites, before the text and
                                     ; the palette lap, which takes what is left (Task 8)

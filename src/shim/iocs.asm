@@ -336,10 +336,16 @@ PAUSE_PAGE      EQU GAME_ROM>>16
 ; mode): kept in SHIM_VPAGE, which shows or hides the background chains (sprites.asm Bg_Heads).
 ; The game calls it with 0 at the title ($2A3C) and before the game-start builder ($405E), with
 ; 3 after it ($4070). d0 = 0, as Plan 2's stand-in returned (the lock-step's).
+; (v1.10's three calls with 0: the title $2DDE, the play loop's entry $3960, the name entry $1384; its
+; two with 3, $39F2 and $13EC, each after both pages are drawn whole: so 0 is where the sprite layout
+; may change -- sprites.asm Bg_Ask, FULL VIEW Task 1.)
 Iocs_VPAGE:
     moveq   #3, d0
     and.w   d1, d0
     move.w  d0, SHIM_VPAGE
+    bne.s   .shown
+    bsr     Bg_Ask                  ; the pages off: the layout wanted, if it is not the last asked for
+.shown:
     moveq   #0, d0
     rts
 

@@ -85,6 +85,16 @@
 ; overlay sprites: the guard gives the objects and text the rest (PB_LINE: SPR_LINE_OBJ, 64, or
 ; SPR_LINE_OBJ_OVL, 59, while the list's X scroll is not 0 -- only then can a right half, the only
 ; place an overlay tile lies, show).
+;
+; Two layouts of the sprite numbers (FULL VIEW Task 1, docs/notes/v110-fullview.md). All of the above is
+; LAYOUT_OFF, FULL VIEW OFF's. LAYOUT_ON is FULL VIEW ON's (Bg_Ask), for a squeezed page: a sprite
+; of 32 tiles shrunk to 224 of 256 lines does not wrap, so each chain is two half chains of BG_HALF_SPR
+; (16) sprites of BG_HALF_ROWS (16) tiles, the columns' tile rows 0-15 then 16-31, the bottom one's
+; head BG_HALF_SPR after the top one's: page 1's 1-64, the overlay sprites 65-97, page 0's 98-161. A
+; line still crosses one half chain of each shown page: 32. That leaves the objects 162-353, 192
+; (SPR_OBJ_MAX_ON: Spr_Build's total; the hardware draws no sprite above 380).
+; SHIM_BG_LAYOUT names the layout in VRAM; Bg_Ask asks for the other at _VPAGE(0) and Bg_Layout,
+; in the VBlank, in the ring's turn, changes it.
 
 ; Costs, measured in MAME (tests/neo/sprites.lua prints them; SHIM_SPR_LINES, SHIM_VBL_LINES,
 ; SHIM_SPR_BLINES). v0.10's: docs/notes/shim.md, "Sprites" (the upload at most 26 lines: 321
@@ -100,7 +110,9 @@ SHIM_SPR_ON     EQU SHIM_SPR_END       ; long: SPR_ON_MAGIC once Sprites_Init ha
 SPR_B_SP        EQU SHIM_SPR_END+4     ; long: Spr_Build's sp during its walk (a stop returns to it)
 SPR_B_CAP       EQU SHIM_SPR_END+8     ; word: XSP's cap of the list being built
 SPR_B_DROP      EQU SHIM_SPR_END+10    ; word: its guard drops; bit 15: the total was reached
-SPR_B_TOTAL     EQU SHIM_SPR_END+12    ; word: the most it keeps (321; MODE 1: SPR_CAP)
+SPR_B_TOTAL     EQU SHIM_SPR_END+12    ; word: the most it keeps (SPR_OBJ_MAX, 256; LAYOUT_ON
+                                       ; SPR_OBJ_MAX_ON, 192; MODE 1: SPR_CAP). A squeezed
+                                       ; list's is less the ship's places until its priority
 SPR_B_BKT       EQU SHIM_SPR_END+14    ; word: the walk's priority (x 4)
 SPR_G_A3        EQU SHIM_SPR_END+16    ; long: the arrays' pointer when that priority began
 SPR_G_CAP       EQU SHIM_SPR_END+20    ; word: XSP's cap left then (Spr_Cut3, MODE 3 only)
@@ -152,6 +164,15 @@ SPR_ALL         EQU 512                    ; the LSPC's sprite numbers (SCB3 ent
 Sprites_Init:
     lea     REG_VRAMADDR, a0
     move.w  #1, 4(a0)
+    move.w  #VRAM_SCB1+64*SPR_OBJ_FIRST+2, d1   ; the second tile of each: blank (squeezed, a
+    move.w  #SPR_OBJ_MAX-1, d0      ; sprite's 16 lines end with two of it: FULL VIEW Task 3)
+.second:
+    move.w  d1, (a0)
+    addi.w  #64, d1
+    move.w  #0, 2(a0)
+    nop
+    move.w  #0, 2(a0)
+    dbra    d0, .second
     move.w  #VRAM_SCB2+SPR_OBJ_FIRST, (a0)
     move.w  #SPR_OBJ_MAX-1, d0
 .scb2:
@@ -189,7 +210,18 @@ Sprites_Init:
 BG_P1_SPR       EQU SPR_BG_FIRST           ; page 1's chains: left 1-16, right 17-32 (behind)
 BG_P0_SPR       EQU SPR_BG_OVL_FIRST+SPR_BG_OVL_COUNT  ; page 0's: left 66-81, right 82-97
 BG_SPRITES      EQU BG_P0_SPR+32-SPR_BG_FIRST          ; 97: the background's sprites
+; LAYOUT_ON's
+BG_HALF_SPR     EQU 16                     ; a half chain's sprites
+BG_HALF_ROWS    EQU 16                     ; ... its tiles each (BG_ROWS / 2: boot.asm checks it)
+BG_CHAIN_ON     EQU 2*BG_HALF_SPR          ; a chain's sprites: its top half chain, then its bottom one
+BG_P0_SPR_ON    EQU SPR_BG_OVL_ON+SPR_BG_OVL_COUNT     ; page 0's: left 98-129, right 130-161 (page 1's
+                                           ; left 1-32, right 33-64: from BG_P1_SPR)
+BG_ROWS_FULL    EQU 14                     ; a half chain's height squeezed: 14 x 16 = 224 screen lines
+                                           ; (tools/fullview.py ROWS_FULL)
 BG_X            EQU 32                     ; field x 0
+    if (TEXT_SPR_FIRST+TEXT_SPR_COUNT-1>SPR_HW_LAST)|(SPR_OBJ_FIRST_ON!=BG_P0_SPR_ON+2*BG_CHAIN_ON)
+    fail "sprites.asm: a sprite above 380 (never drawn), or LAYOUT_ON's numbers"
+    endif
 BG_BUDGET       EQU 8                      ; cells one VBlank writes at most (Bg_Flush)
     if SPR_BG_COUNT!=64
     fail "the background is four chains of 16 sprites"
@@ -240,14 +272,6 @@ Bg_Init:
     move.w  #$0040, 2(a0)
     dbra    d0, .sticky
     dbra    d2, .chain
-    rts
-
-; Bg_Take (VBlank, a list going into VRAM, a1 = its buffer): its view, for the background and the
-; text (SHIM_VIEW: view.asm). (v1.10 has no xsp_wpoke: the graphic scroll is the blank routine's,
-; Bg_Heads.) Uses nothing else.
-Bg_Take:
-    move.w  PB_VIEW(a1), SHIM_BG_VIEW
-    move.w  PB_VIEW(a1), SHIM_VIEW  ; the view on the screen: the text's (Text_Flush), Task 7
     rts
 
 ; ------------------------------------------------------------------------------
@@ -431,6 +455,10 @@ Bg_Flush:
     moveq   #BG_BUDGET-1, d6
     lea     REG_VRAMADDR, a5
     lea     2(a5), a6
+    move.w  #1, 4(a5)               ; once a call: nothing below sets another step (Bg_Ovl sets 1 again).
+                                    ; Per cell, its 16 cycles took menus' longest lap to 21 VBlanks
+    tst.b   SHIM_BG_LAYOUT+1        ; (LAYOUT_ON has its own loop, .on: this one is per call, not per
+    bne     .on                     ; cell -- a change ends the call)
 .cell:
     cmp.w   SHIM_BG_HEAD, d7
     beq     .end
@@ -442,7 +470,6 @@ Bg_Flush:
     bsr     Text_Left
     cmp.w   d3, d0
     blt     .end                    ; too late for another: the rest at the next VBlank
-    move.w  #1, 4(a5)
     moveq   #BG_RING_N-1, d0
     and.w   d7, d0
     add.w   d0, d0
@@ -493,6 +520,8 @@ Bg_Flush:
     movem.l (sp)+, d1-d7/a0-a2/a5-a6
     rts
 .solid:
+    cmpi.w  #BG_LAYOUT_MARK, d1     ; (unsigned: a layout's mark, no column)
+    bhs     .layout
     moveq   #15, d0                 ; + the chain sprite
     and.w   d2, d0
     lsl.w   #6, d0
@@ -523,15 +552,334 @@ Bg_Flush:
     ori.w   #BG_SLOT_FREE, d3
     move.w  #BG_SLOT_COL, d4
     bsr     Bg_Free
-    bra.s   .next
+    bra     .next
+; .on: LAYOUT_ON's loop, as LAYOUT_OFF's but for the places and the floor, one line more (Bg_Heads'
+; BG_HEADS_ON). A cell at tile row 2 x (row & 7) of its half chain's sprites, rows 8-15 on the bottom
+; one; a column its two half chains' sprites, 16 tiles each
+.on:
+    cmp.w   SHIM_BG_HEAD, d7
+    beq     .end
+    moveq   #BG_CELL_ROOM+BG_HEADS_ON, d3
+    tst.w   SHIM_BG_OVLN
+    beq.s   .need_on
+    moveq   #BG_CELL_OVL+BG_HEADS_ON, d3
+.need_on:
+    bsr     Text_Left
+    cmp.w   d3, d0
+    blt     .end
+    moveq   #BG_RING_N-1, d0
+    and.w   d7, d0
+    add.w   d0, d0
+    add.w   d0, d0
+    lea     SHIM_BG_RING, a0
+    move.w  (a0,d0.w), d1           ; cell.w
+    move.w  2(a0,d0.w), d2          ; place.w
+    move.w  d2, d0
+    lsr.w   #6, d0
+    andi.w  #6, d0
+    lea     Bg_BaseOn, a2
+    move.w  (a2,d0.w), d4
+    tst.w   d1
+    bmi  .solid_on
+    move.w  d1, d0
+    lsl.w   #4, d0
+    lea     BG_CELLS, a1
+    adda.w  d0, a1
+    moveq   #7, d0                  ; + col x 2 sprites
+    and.w   d2, d0
+    lsl.w   #7, d0
+    add.w   d0, d4
+    move.w  d2, d0                  ; + (row & 7) x 2 tiles
+    andi.w  #$0038, d0
+    lsr.w   #1, d0
+    add.w   d0, d4
+    btst    #6, d2
+    beq.s   .quarters_on
+    addi.w  #64*BG_HALF_SPR, d4     ; the bottom half chain
+.quarters_on:
+    moveq   #0, d5
+    move.w  d4, (a5)
+    BG_QUARTER 0
+    BG_QUARTER 1
+    addi.w  #64, d4
+    move.w  d4, (a5)
+    BG_QUARTER 2
+    BG_QUARTER 3
+    tst.w   d5
+    bne.s   .ovl_on
+    BG_CHAIN d0
+    lea     SHIM_BG_OVLC, a0
+    tst.b   (a0,d0.w)
+    beq.s   .next_on
+.ovl_on:
+    bsr     Bg_Ovl
+.next_on:
+    addq.w  #1, d7
+    dbra    d6, .on
+    bra     .end
+.solid_on:
+    cmpi.w  #BG_LAYOUT_MARK, d1
+    bhs.s   .layout
+    moveq   #15, d0
+    and.w   d2, d0
+    lsl.w   #6, d0
+    add.w   d0, d4
+    moveq   #0, d3
+    moveq   #0, d5
+    tst.b   d1
+    beq.s   .halves
+    move.w  #BG_SOLID_TILE, d3
+    move.w  #PAL_SOLID<<8, d5
+.halves:
+    move.w  d4, (a5)                ; the top half chain's sprite,
+    bsr.s   .column
+    addi.w  #64*BG_HALF_SPR, d4     ; then the bottom one's
+    move.w  d4, (a5)
+    bsr.s   .column
+    BG_CHAIN d0
+    lea     SHIM_BG_OVLC, a0
+    tst.b   (a0,d0.w)
+    beq.s   .next_on
+    lsl.w   #8, d0                  ; its overlay sprites freed, as above
+    add.w   d0, d0
+    moveq   #15, d3
+    and.w   d2, d3
+    lsl.w   #5, d3
+    or.w    d0, d3
+    ori.w   #BG_SLOT_FREE, d3
+    move.w  #BG_SLOT_COL, d4
+    bsr     Bg_Free
+    bra.s   .next_on
+.column:
+    moveq   #BG_HALF_ROWS-1, d0
+.tile_on:
+    move.w  d3, (a6)
+    move.w  d5, (a6)
+    dbra    d0, .tile_on
+    rts
+; .layout: the mark Bg_Ask queued: everything before it is written, what follows is the new layout's.
+; It ends this VBlank's cells (with too few lines left it waits: nothing passes it)
+.layout:
+    bsr     Text_Left
+    cmpi.w  #BG_LAYOUT_ROOM, d0
+    blt     .end
+    bsr     Bg_Layout
+    addq.w  #1, d7
+    bra     .end
 ; Bg_Base: the chains' first SCB1 word by page << 1 | half: page 0 left, right, page 1 left, right
+; (Bg_BaseOn: LAYOUT_ON's, their top half chain's)
 Bg_Base:
     dc.w    64*BG_P0_SPR, 64*(BG_P0_SPR+16), 64*BG_P1_SPR, 64*(BG_P1_SPR+16)
+Bg_BaseOn:
+    dc.w    64*BG_P0_SPR_ON, 64*(BG_P0_SPR_ON+BG_CHAIN_ON), 64*BG_P1_SPR, 64*(BG_P1_SPR+BG_CHAIN_ON)
+
+; ------------------------------------------------------------------------------
+; Bg_Ask (the game's time: iocs.asm _VPAGE(0), both pages just turned off): the layout wanted, asked
+; for in SHIM_BG_LAYOUT's high byte (its bit 0 alone: LAYOUT_NEW_BIT is Bg_Layout's and Bg_Heads', and
+; stands while the pages of a change are still to draw), and a mark in the ring when the last asking was
+; for the other. That one's mark may still be in the ring: this one goes behind it, and the last wins.
+; Why there: the game turns the pages on again only after it has drawn both whole ($3960 .. $39F2 the
+; play loop's entry, both halves of both pages, 512 cells; $1384 .. $13EC the name entry, _FILL and
+; _WIPE; the title leaves them off until one of these), so no page picture is lost, and the mark goes through the
+; ring in its turn: the cells before it into the old layout, those after it into the new.
+; From the asking on, a list is built for the fewer objects of the two (Spr_Build: the word not 0;
+; LAYOUT_MARK_BIT keeps it so when OFF is asked for with ON's mark still in the ring: that mark would
+; put page 0's chains under a list of 256), and a play list squeezed exactly when bit 0 is set
+; (view.asm View_Build). Keeps every register but d0. LAYOUT_ON for the setting (Task 2: KEEP_FULLVIEW,
+; which the resume has made valid or its default).
+; ------------------------------------------------------------------------------
+BG_LAYOUT_MARK  EQU $C000                  ; cell.w: | the layout (BG_SOLID's bit 15 and bit 14)
+
+Bg_Ask:
+    moveq   #LAYOUT_OFF, d0
+    ifd     GRP_autofire
+    tst.b   SHIM_KEEP+KEEP_FULLVIEW
+    beq.s   .setting
+    moveq   #LAYOUT_ON, d0
+.setting:
+    endif
+    tst.b   d0
+    bne.s   .on
+    bclr    #0, SHIM_BG_LAYOUT      ; (one instruction each: the VBlank changes the byte's bit 7)
+    beq.s   .same
+    bra.s   .mark
+.on:
+    bset    #0, SHIM_BG_LAYOUT
+    bne.s   .same
+.mark:
+    bset    #LAYOUT_MARK_BIT, SHIM_BG_LAYOUT
+    movem.l d1-d2/a0, -(sp)
+    ori.w   #BG_LAYOUT_MARK, d0
+    moveq   #0, d1
+    bsr     Bg_Queue
+    movem.l (sp)+, d1-d2/a0
+.same:
+    rts
+
+; ------------------------------------------------------------------------------
+; Bg_Layout (Bg_Flush, a mark's turn: d1 bit 0 the layout; the pages off since Bg_Ask; a5
+; REG_VRAMADDR, a6 the data port): the sprites whose part differs between the layouts, 1-161, laid
+; out for it, every one hidden -- the chains' SCB2 (full size), SCB3 (the heads height 0, the others
+; sticky) and x, the overlay sprites' and LAYOUT_OFF's objects 98-161 height 0 -- and the overlay
+; sprites all free (the pages are drawn whole after it: Bg_Flush takes them again). The chains' tiles
+; are the cells' to come. The objects 162-353 and the text keep their numbers, words and picture; to
+; LAYOUT_ON: a finished list of more than SPR_OBJ_MAX_ON (built before Bg_Ask) shows its front-most
+; ones only, and the overlay sprites' second tile, shown when they are squeezed, is blank (they were
+; chain sprites). Bg_Heads writes the heads again once the pages are drawn (LAYOUT_NEW_BIT).
+; With a squeezed list in VRAM already (built after Bg_Ask, shown before the mark's turn) LAYOUT_ON's
+; heads and overlay sprites are squeezed at once (Bg_Shrink: no Spr_Mode comes for the next list).
+; Its cost (68000 timings): SCB2 161 x 18, SCB3 about 161 x 20, the overlay sprites 33 x 60, Bg_Shrink
+; 900, the rest about 800: some 9,900 cycles, 12.9 lines. Its floor BG_LAYOUT_ROOM: 13, the line under
+; way, the blank routine's 3, Bg_Heads' 3 and the cycle words' 6. Uses d0-d5/a0-a1.
+; ------------------------------------------------------------------------------
+BG_LAYOUT_ROOM  EQU 26
+
+Bg_Layout:
+    moveq   #1, d5
+    and.w   d1, d5                          ; d5: the layout
+    move.b  d5, SHIM_BG_LAYOUT+1
+    bset    #LAYOUT_NEW_BIT, SHIM_BG_LAYOUT ; the heads hidden until the pages are drawn (Bg_Heads),
+    bclr    #LAYOUT_MARK_BIT, SHIM_BG_LAYOUT ; which waits for any other mark of the ring too
+    move.w  #1, 4(a5)
+    move.w  #VRAM_SCB2+SPR_BG_FIRST, (a5)
+    move.w  #SCB2_NORMAL, d1
+    move.w  #SPR_OBJ_FIRST_ON-SPR_BG_FIRST-1, d0
+.scb2:
+    move.w  d1, (a6)
+    dbra    d0, .scb2
+    moveq   #0, d1
+    moveq   #$40, d2
+    move.w  #VRAM_SCB3+SPR_BG_FIRST, (a5)
+    moveq   #2, d4                          ; page 1's chains of 16: 2, or 4 half chains
+    lsl.w   d5, d4
+    move.w  d4, d3
+    bsr     .chains
+    moveq   #SPR_BG_OVL_COUNT-1, d0
+.ovl:
+    move.w  d1, (a6)
+    dbra    d0, .ovl
+    move.w  d4, d3                          ; page 0's
+    bsr     .chains
+    tst.w   d5
+    bne.s   .on
+    moveq   #SPR_OBJ_FIRST_ON-SPR_OBJ_FIRST-1, d0
+.obj:
+    move.w  d1, (a6)                        ; LAYOUT_OFF's objects 98-161: hidden (no list shown
+    dbra    d0, .obj                        ; has more than 192: SHIM_SPR_LOW is past them)
+.heads:
+    move.w  #BG_HALF_SPR, 4(a5)             ; the heads' x
+    move.w  #BG_X<<7, d1
+    move.w  #VRAM_SCB4+BG_P1_SPR, d2
+    bsr     .x
+    move.w  #VRAM_SCB4+BG_P0_SPR, d2
+    lsl.w   #5, d5
+    add.w   d5, d2                          ; (LAYOUT_ON: 32 on)
+    if BG_P0_SPR_ON!=BG_P0_SPR+32
+    fail "Bg_Layout: page 0's chains in the two layouts"
+    endif
+    bsr     .x
+    move.w  #1, 4(a5)
+    moveq   #0, d1
+    lea     SHIM_BG_OVL, a0                 ; every overlay sprite free
+    moveq   #SPR_BG_OVL_COUNT-1, d0
+.free:
+    move.w  d1, (a0)+
+    dbra    d0, .free
+    move.w  d1, SHIM_BG_OVLN
+    move.l  d1, SHIM_BG_OVLC
+    rts
+.on:
+    move.w  #64*SPR_BG_OVL_ON+2, d2         ; the overlay sprites' second tile
+    moveq   #SPR_BG_OVL_COUNT-1, d0
+.second:
+    move.w  d2, (a5)
+    addi.w  #64, d2
+    move.w  d1, (a6)
+    nop
+    move.w  d1, (a6)
+    dbra    d0, .second
+    move.w  #SPR_OBJ_FIRST_ON, d0           ; the objects shown from 162 on at most
+    cmp.w   SHIM_SPR_LOW, d0
+    bls.s   .low
+    move.w  d0, SHIM_SPR_LOW
+.low:
+    lea     SHIM_PUB, a0
+    moveq   #PB_COUNT-1, d3
+.list:
+    cmpi.w  #SPR_OBJ_MAX_ON, PB_IMG+2(a0)   ; (MODE 2, 3: one run, the whole list, every phase;
+    bls.s   .fits                           ; MODE 1 shows 128 at most)
+    lea     PB_IMG(a0), a1
+    moveq   #4-1, d0
+.phase:
+    move.l  #(SPR_CAP-SPR_OBJ_MAX_ON)<<16|SPR_OBJ_MAX_ON, (a1)+
+    move.l  d1, (a1)+
+    dbra    d0, .phase
+.fits:
+    lea     PB_SIZE(a0), a0
+    dbra    d3, .list
+    tst.b   SHIM_FULL
+    beq     .heads
+    move.w  #SCB2_FULL, d0
+    bsr.s   Bg_Shrink
+    bra     .heads
+; .chains: d3 chains of 16: the head hidden (d1 0), 15 sticky (d2). .x: d4 heads' x (d1) from d2 on
+.chains:
+    subq.w  #1, d3
+.chain:
+    move.w  d1, (a6)
+    moveq   #15-1, d0
+.sticky:
+    move.w  d2, (a6)
+    dbra    d0, .sticky
+    dbra    d3, .chain
+    rts
+.x:
+    move.w  d2, (a5)
+    move.w  d4, d0
+    subq.w  #1, d0
+.xs:
+    move.w  d1, (a6)
+    dbra    d0, .xs
+    rts
+
+; ------------------------------------------------------------------------------
+; Bg_Shrink (Spr_Mode, Bg_Layout: d0 an SCB2 word; a5 REG_VRAMADDR, a6 the data port): LAYOUT_ON's eight
+; heads (a sticky sprite takes its head's vertical shrink; its own horizontal $F is both words') and
+; the overlay sprites, which lie between the pages' heads: 1, 17, 33, 49; 65-97 and 98; 114, 130, 146.
+; LAYOUT_OFF's heads (1, 17, 66, 82) are among them, so its page is full size again too. 41 words, about
+; 900 cycles. Uses d2 (the VRAM step left at 1).
+; ------------------------------------------------------------------------------
+    if (BG_HALF_SPR!=16)|(BG_P1_SPR+64!=SPR_BG_OVL_ON)|(SPR_BG_OVL_ON+SPR_BG_OVL_COUNT!=BG_P0_SPR_ON)
+    fail "Bg_Shrink: LAYOUT_ON's sprite numbers"
+    endif
+    if (BG_P0_SPR<SPR_BG_OVL_ON)|(BG_P0_SPR+16>BG_P0_SPR_ON)
+    fail "Bg_Shrink: LAYOUT_OFF's page 0 heads"
+    endif
+
+Bg_Shrink:
+    move.w  #BG_HALF_SPR, 4(a5)
+    move.w  #VRAM_SCB2+BG_P1_SPR, (a5)
+    moveq   #4-1, d2
+.page1:
+    move.w  d0, (a6)
+    dbra    d2, .page1
+    move.w  #VRAM_SCB2+BG_P0_SPR_ON+BG_HALF_SPR, (a5)
+    moveq   #3-1, d2
+.page0:
+    move.w  d0, (a6)
+    dbra    d2, .page0
+    move.w  #1, 4(a5)
+    move.w  #VRAM_SCB2+SPR_BG_OVL_ON, (a5)
+    moveq   #SPR_BG_OVL_COUNT+1-1, d2
+.ovl:
+    move.w  d0, (a6)
+    dbra    d2, .ovl
+    rts
 
 ; ------------------------------------------------------------------------------
 ; Bg_Free (Bg_Flush: d3 a key, d4 its mask; a5 REG_VRAMADDR, a6 the data port): every taken overlay
 ; sprite whose tile word & d4 is d3 freed and hidden (SCB3 0), SHIM_BG_OVLN and its chain's
-; SHIM_BG_OVLC less one each. Uses d0-d1/a0-a1 (the VRAM step left at 1).
+; SHIM_BG_OVLC less one each. Uses d0-d1/a0-a2 (the VRAM step left at 1).
 ; ------------------------------------------------------------------------------
 BG_SLOT_FREE    EQU $8000                  ; SHIM_BG_OVL word: bit 15 set while the sprite is taken
 BG_SLOT_CELL    EQU $FFDE                  ; ... these bits: the chain, the cell's column and row
@@ -539,6 +887,11 @@ BG_SLOT_COL     EQU $FFE0                  ; ... these: the chain and the tile c
 
 Bg_Free:
     move.w  #1, 4(a5)
+    lea     VRAM_SCB3+SPR_BG_OVL_FIRST, a2  ; the overlay sprites' first SCB3 word, by the layout
+    tst.b   SHIM_BG_LAYOUT+1
+    beq.s   .first
+    lea     VRAM_SCB3+SPR_BG_OVL_ON, a2
+.first:
     lea     SHIM_BG_OVL, a0
     moveq   #SPR_BG_OVL_COUNT-1, d1
 .slot:
@@ -556,7 +909,7 @@ Bg_Free:
     move.l  a0, d0
     subi.l  #SHIM_BG_OVL+2, d0
     lsr.w   #1, d0
-    addi.w  #VRAM_SCB3+SPR_BG_OVL_FIRST, d0
+    add.w   a2, d0
     move.w  d0, (a5)
     moveq   #0, d0
     move.w  d0, (a6)                ; (not clr: it reads the port first)
@@ -611,7 +964,7 @@ Bg_Ovl:
     beq.s   .found
     addq.l  #6, a1
     dbra    d2, .find
-    bra.s   .nextq                  ; (none: mkgfx flags only the quarters BG_OVL lists)
+    bra     .nextq                  ; (none: mkgfx flags only the quarters BG_OVL lists)
 .found:
     lea     SHIM_BG_OVL, a0
     moveq   #SPR_BG_OVL_COUNT-1, d2
@@ -638,6 +991,10 @@ Bg_Ovl:
     subi.l  #SHIM_BG_OVL+2, d0
     lsr.w   #1, d0
     addi.w  #SPR_BG_OVL_FIRST, d0
+    tst.b   SHIM_BG_LAYOUT+1
+    beq.s   .number
+    addi.w  #SPR_BG_OVL_ON-SPR_BG_OVL_FIRST, d0
+.number:
     move.w  d0, a2
     lsl.w   #6, d0
     move.w  #1, 4(a5)
@@ -667,6 +1024,12 @@ Bg_Ovl:
 ; a tile row, height 1; 0 with the chain hidden) -- only with BG_HEADS_ROOM lines left before the
 ; display, BG_HEADS_OVL with overlay sprites taken (else the next VBlank's: Task 8 fix rounds 1, 2).
 ; All hidden in a flash's blank with FLASH_HIDE (Task 9: palette.asm Flash_Pre). Keeps every register.
+; LAYOUT_ON (.on): the eight half chains' heads, a shown chain's two height 16, the bottom one's Y the
+; top one's + 256 lines (tools/fullview.py head_y(scroll + view, half, False): the same picture); with a
+; squeezed list in VRAM (SHIM_FULL, Task 3) .full: squeezed as its objects are (the SCB2 words are Spr_Mode's). From Text_Left's return about 730 cycles,
+; .full about 960 (BG_FULLY 2 x 190): with the line under way 3 lines, one more than LAYOUT_OFF's 520 cycles
+; need (BG_HEADS_ON). With all 33 overlay sprites taken .full's loop is 145 cycles each, 4,785, and its
+; words' 280: about 6,100, 8 lines and the line under way: BG_HEADS_OVL + BG_HEADS_ON.
 ; ------------------------------------------------------------------------------
 ; BG_YWORD \1 (R13 / R17), \2: d-register = the page's head Y word: (496 + scroll + view) << 7
 BG_YWORD macro
@@ -706,6 +1069,48 @@ BG_HEADW macro
 .\@hide:
     move.w  d4, (a6)
     endm
+; BG_HEADON \1, \2, \3 (LAYOUT_ON): a half chain's head of chain \1 (d2 bit \1: shown) from the Y word in
+; \2, height \3 when shown
+BG_HEADON macro
+    move.w  \2, d4
+    btst    #\1, d2
+    beq.s   .\@hide
+    ori.w   #\3, d4
+.\@hide:
+    move.w  d4, (a6)
+    endm
+; BG_FULLY \1 (R13 / R17), \2, \3: d-registers = the page's top and bottom half chains' head Y words
+; squeezed (tools/fullview.py head_y(scroll, half, True)): with p = the scroll mod 512, r = p mod 256,
+; the squeezed page line on screen line 0 is pos = 224 x (p >> 8) + r - r >> 3 (000-lo.lo's shrink $DF
+; drops each 8th line: 7 and 15 of 16), mod 448; the bottom half's top on the screen is 224 - pos, the
+; top half's -pos (or 448 - pos from pos 224 on): Y = 496 - top. Uses d4.
+BG_FULLY macro
+    move.w  \1, \3
+    andi.w  #$01FF, \3              ; p
+    moveq   #0, d4
+    move.b  \3, d4                  ; r
+    move.w  d4, \2
+    lsr.w   #3, \2
+    sub.w   \2, d4                  ; r - r >> 3: the squeezed line in its half (0-224)
+    btst    #8, \3
+    beq.s   .\@pos
+    addi.w  #224, d4                ; the bottom half's
+    cmpi.w  #448, d4
+    blo.s   .\@pos
+    moveq   #0, d4                  ; (p 511: the squeeze's next line is the top half's line 0)
+.\@pos:
+    move.w  d4, \3
+    addi.w  #496-224, \3            ; the bottom half: 496 - (224 - pos)
+    lsl.w   #7, \3
+    move.w  d4, \2
+    addi.w  #496, \2                ; the top half: 496 + pos, ...
+    cmpi.w  #224, d4
+    blo.s   .\@y
+    subi.w  #448, \2                ; ... or 496 - (448 - pos)
+.\@y:
+    lsl.w   #7, \2
+    endm
+BG_HEADS_ON     EQU 1                      ; the lines LAYOUT_ON's heads need more
 
 Bg_Heads:
     movem.l d0-d5/a0/a5-a6, -(sp)
@@ -714,6 +1119,9 @@ Bg_Heads:
     beq.s   .room
     moveq   #BG_HEADS_OVL, d1
 .room:
+    tst.w   SHIM_BG_LAYOUT          ; 0: LAYOUT_OFF, nothing asked for, no change under way
+    bne     .other
+.off:
     bsr     Text_Left
     cmp.w   d1, d0
     blt     .done                   ; too late: the heads wait for the next VBlank
@@ -745,6 +1153,7 @@ Bg_Heads:
     BG_OVLY 0, d0
     move.w  #1, 4(a5)
     move.w  #VRAM_SCB3+SPR_BG_OVL_FIRST, (a5)
+.ovls:
     lea     SHIM_BG_OVL, a0
     moveq   #0, d3
     moveq   #SPR_BG_OVL_COUNT-1, d5
@@ -772,6 +1181,130 @@ Bg_Heads:
 .done:
     movem.l (sp)+, d0-d5/a0/a5-a6
     rts
+; .other: a change just made (LAYOUT_NEW_BIT): the heads stay as Bg_Layout left them, hidden, until the
+; pages are on and every cell queued before is written -- the game turns them on with up to a ring of
+; cells still to come (the name entry: 3 frames), and what the chains hold until then are the other
+; layout's tiles, out of place. (Without a change those frames show the page as it was, half drawn,
+; as they always did.)
+.other:
+    btst    #LAYOUT_NEW_BIT, SHIM_BG_LAYOUT
+    beq.s   .which
+    tst.w   SHIM_VPAGE
+    beq     .done
+    move.w  SHIM_BG_HEAD, d0
+    cmp.w   SHIM_BG_TAIL, d0
+    bne     .done
+    bclr    #LAYOUT_NEW_BIT, SHIM_BG_LAYOUT
+.which:
+    tst.b   SHIM_BG_LAYOUT+1
+    beq     .off                    ; (LAYOUT_ON asked for, not in VRAM yet)
+; LAYOUT_ON
+    addq.w  #BG_HEADS_ON, d1
+    bsr     Text_Left
+    cmp.w   d1, d0
+    blt     .done
+    moveq   #0, d2
+    BG_SHOW IOSH_E80020, 1, 0
+    BG_SHOW IOSH_E80018, 0, 2
+    btst    #1, SHIM_FLASH+1
+    beq.s   .lit
+    moveq   #0, d2
+.lit:
+    lea     REG_VRAMADDR, a5
+    lea     2(a5), a6
+    move.w  #BG_HALF_SPR, 4(a5)     ; a page's heads in turn: chain top, bottom, the next chain's
+    tst.b   SHIM_FULL
+    bne     .full
+    BG_YWORD IOSH_E80022, d0        ; page 1
+    BG_YWORD IOSH_E8001A, d1        ; page 0
+    move.w  d0, d3                  ; the bottom half chains' Y words: 256 lines on
+    eori.w  #$8000, d3
+    move.w  d1, d5
+    eori.w  #$8000, d5
+    move.w  #VRAM_SCB3+BG_P1_SPR, (a5)
+    BG_HEADON 0, d0, BG_HALF_ROWS
+    BG_HEADON 0, d3, BG_HALF_ROWS
+    BG_HEADON 1, d0, BG_HALF_ROWS
+    BG_HEADON 1, d3, BG_HALF_ROWS
+    move.w  #VRAM_SCB3+BG_P0_SPR_ON, (a5)
+    BG_HEADON 2, d1, BG_HALF_ROWS
+    BG_HEADON 2, d5, BG_HALF_ROWS
+    BG_HEADON 3, d1, BG_HALF_ROWS
+    BG_HEADON 3, d5, BG_HALF_ROWS
+    tst.w   SHIM_BG_OVLN
+    beq     .done
+    BG_OVLY 3, d1
+    BG_OVLY 2, d1
+    BG_OVLY 1, d0
+    BG_OVLY 0, d0
+    move.w  #1, 4(a5)
+    move.w  #VRAM_SCB3+SPR_BG_OVL_ON, (a5)
+    bra     .ovls
+; .full (the list in VRAM squeezed; its view is 0): the half chains squeezed, height BG_ROWS_FULL (14:
+; 224 screen lines). An overlay sprite: its half chain's Y less 14 lines a row of it. The shrink drops
+; lines 7 and 15 of every tile, whatever its row, so it shows the lines its base tile shows, and then two
+; of its second tile, blank (Bg_Layout)
+.full:
+    BG_FULLY IOSH_E80022, d0, d3    ; page 1
+    BG_FULLY IOSH_E8001A, d1, d5    ; page 0
+    move.w  #VRAM_SCB3+BG_P1_SPR, (a5)
+    BG_HEADON 0, d0, BG_ROWS_FULL
+    BG_HEADON 0, d3, BG_ROWS_FULL
+    BG_HEADON 1, d0, BG_ROWS_FULL
+    BG_HEADON 1, d3, BG_ROWS_FULL
+    move.w  #VRAM_SCB3+BG_P0_SPR_ON, (a5)
+    BG_HEADON 2, d1, BG_ROWS_FULL
+    BG_HEADON 2, d5, BG_ROWS_FULL
+    BG_HEADON 3, d1, BG_ROWS_FULL
+    BG_HEADON 3, d5, BG_ROWS_FULL
+    tst.w   SHIM_BG_OVLN
+    beq     .done
+    BG_OVLY 3, d5                   ; the words by chain x 2 + half
+    BG_OVLY 3, d1
+    BG_OVLY 2, d5
+    BG_OVLY 2, d1
+    BG_OVLY 1, d3
+    BG_OVLY 1, d0
+    BG_OVLY 0, d3
+    BG_OVLY 0, d0
+    move.w  #1, 4(a5)
+    move.w  #VRAM_SCB3+SPR_BG_OVL_ON, (a5)
+    lea     SHIM_BG_OVL, a0
+    moveq   #0, d3
+    moveq   #SPR_BG_OVL_COUNT-1, d5
+.fovl:
+    move.w  (a0)+, d4
+    bmi.s   .ftaken
+    move.w  d3, (a6)                ; free: hidden
+    dbra    d5, .fovl
+    bra.s   .fdone
+.ftaken:
+    move.w  d4, d0                  ; the chain (bits 10-9) x 4
+    rol.w   #7, d0
+    andi.w  #3, d0
+    add.w   d0, d0
+    add.w   d0, d0
+    btst    #4, d4                  ; + 2: tile rows 16-31, the bottom half chain
+    beq.s   .ftop
+    addq.w  #2, d0
+.ftop:
+    move.w  (sp,d0.w), d1
+    beq.s   .fput                   ; its chain hidden: 0
+    andi.w  #15, d4
+    add.w   d4, d4
+    sub.w   .frows(pc,d4.w), d1
+.fput:
+    move.w  d1, (a6)
+    dbra    d5, .fovl
+.fdone:
+    lea     16(sp), sp
+    bra     .done
+.frows:                             ; a row's 14 screen lines, in SCB3's Y
+ROWY set 0
+    rept    BG_HALF_ROWS
+    dc.w    ROWY
+ROWY set ROWY+(BG_ROWS_FULL<<7)
+    endr
 
 ; ------------------------------------------------------------------------------
 ; Spr_Line: d0.w = the LSPC's line counter now. Spr_Lines: d0.w = lines since the counter value
@@ -816,7 +1349,8 @@ Spr_Late:
 ; The walk goes through the priority chains (xsp.asm: $3F first, each in set order). Registers:
 ; d1/d2 x/y (pixels), d3 pt, d4 INFO, d5 XSP's cap left, d7 the total left, d0/d6 scratch; a1 the
 ; entry, a2 SPR_XTAB, a3 the arrays (tile words, from the top down), a4 the guard's rooms, a5
-; SPR_YTAB, a6 the view. Each priority is walked once in set order, every
+; the list's table of lines (SPR_YTAB; squeezed, SPR_YTAB_FULL: FULL VIEW Task 3), a0 its entries (the
+; word before it), a6 the view. Each priority is walked once in set order, every
 ; sprite kept that has a place in its bands and the total, the others dropped and recorded for the
 ; list after (Spr_Drop, Spr_Record: Plan 3 Task 8; the same as walking it again from its beginning
 ; in set order, which Task 4 did); a priority that dropped some in the list before goes to Spr_Cut
@@ -824,23 +1358,28 @@ Spr_Late:
 ; "fast" keeps sprites without looking at the bands while fewer are kept than any band holds (d7
 ; counts down from SPR_B_FREE: no band can fill, nothing is dropped); then Spr_Charge gives the
 ; kept ones their places and the "slow" walk checks every band (d7: the total left).
+; A squeezed list has 64 places fewer than the option off's, and $3F-$3B alone can fill them: it keeps
+; as many as the ship's priority has entries (SPR_SHIP_RES at most) out of the total until that priority
+; (SPR_B_TOTAL below SPR_OBJ_MAX_ON; the priorities before it that find none left drop theirs in turns),
+; and a cut there tries the ship, its first four at most, first (Ship_First).
 ; ------------------------------------------------------------------------------
 
-; VIS: the sprite at y d2 on the screen's lines? d0 = (its line + 15) x 4 (SPR_YTAB's index), else
-; to \1. Counts it against XSP's cap first (d5; none left: to \2).
+; VIS: the sprite at y d2 on the screen's lines? d0 = (its field line less the view + 15) x 4 (the
+; index in the list's table, a5, of a0 entries), else to \1. Counts it against XSP's cap first (d5;
+; none left: to \2).
 VIS macro
     subq.w  #1, d5
     bmi     \2
     move.w  d2, d0
     sub.w   \3, d0                  ; screen line + 16 (\3: the view)
     subq.w  #1, d0
-    cmpi.w  #239, d0
+    cmp.w   a0, d0
     bhs     \1                      ; above or below the 224 lines
     add.w   d0, d0
     add.w   d0, d0
     endm
 
-; GUARD: a place in each band of the sprite at SPR_YTAB index d0 (rooms: places left; a band
+; GUARD: a place in each band of the sprite at index d0 of the table at a5 (rooms: places left; a band
 ; with none goes below 0 and is put back), else to \1. Uses d6.
 GUARD macro
     move.w  (a5,d0.w), d6           ; its first band's room (word offset); bit 15: three bands
@@ -880,7 +1419,7 @@ ATTR macro
     or.w    \1, d0
     endm
 
-; STORE1: a kept single sprite (pt d3, INFO d4; d0 its SPR_YTAB index). Uses d0/d6.
+; STORE1: a kept single sprite (pt d3, INFO d4; d0 its index in the table at a5). Uses d0/d6.
 STORE1 macro
     addq.w  #SPR_TILE_BASE, d3
     move.w  d3, -(a3)
@@ -908,6 +1447,10 @@ Spr_Build:
     cmpi.w  #1, d0
     beq.s   .mode
     move.w  #SPR_OBJ_MAX, d7
+    tst.w   SHIM_BG_LAYOUT          ; LAYOUT_ON in VRAM or asked for: 192 objects at most
+    beq.s   .most
+    move.w  #SPR_OBJ_MAX_ON, d7
+.most:
     moveq   #3, d1
     move.w  #$7FFF, d5              ; MODE 3 (and 4): all
     cmpi.w  #3, d0
@@ -973,9 +1516,33 @@ Spr_Build:
     PROF_MARK 3
     lea     SPR_XTAB, a2
     movea.l (sp), a3
+    lea     SPR_YTAB, a5
+    tst.b   PB_FULL(a3)             ; a squeezed list (View_Build): its lines' table
+    beq.s   .lines
+    lea     SPR_YTAB_FULL, a5
+    cmpi.w  #SPR_OBJ_MAX_ON, SPR_B_TOTAL    ; (MODE 1: no total)
+    bne.s   .lines
+    move.w  SHIM_SPR_HEADS+4*SPR_SHIP_PRIO, d0      ; the ship's priority: its entries, 32 at most,
+    bmi.s   .lines                  ; are kept out of the total
+    moveq   #0, d1
+.res_at:
+    lea     SHIM_SPR_WORK+4, a1
+    adda.w  d0, a1
+.res:
+    addq.w  #1, d1
+    cmpi.w  #SPR_SHIP_RES, d1
+    beq.s   .res_end
+    move.w  SPR_NEXT(a1), d0
+    bmi.s   .res_end
+    bne.s   .res_at
+    lea     SPR_SIZE(a1), a1
+    bra.s   .res
+.res_end:
+    sub.w   d1, SPR_B_TOTAL
+.lines:
+    movea.w -2(a5), a0              ; its entries
     lea     PB_TILE+2*SPR_CAP(a3), a3       ; the arrays, from the top down
     lea     SHIM_SPR_ROOM, a4
-    lea     SPR_YTAB, a5
     movea.w SHIM_VIEW_LAST, a6      ; the list's view (View_Build)
     move.l  sp, SPR_B_SP
     move.w  #$3F*4, SPR_B_BKT
@@ -1025,6 +1592,9 @@ Spr_Build:
     lea     SHIM_SPR_HEADS, a1
     move.w  (a1,d0.w), d0
     bmi     .s_nextbucket
+    cmpi.w  #4*SPR_SHIP_PRIO, SPR_B_BKT
+    beq     .s_ship
+.s_chain:
     lea     SHIM_SPR_WORK+4, a1
     adda.w  d0, a1
     move.l  a3, SPR_G_A3
@@ -1067,6 +1637,7 @@ Spr_Build:
 .cutnow:                            ; the list before dropped some of this priority
     PROF_MARK 5
     bsr     Spr_Cut
+    movea.w -2(a5), a0              ; (its own use of a0 over)
     PROF_MARK 4
     clr.w   SPR_G_DROP              ; (recorded by Spr_Cut)
     tst.w   d5
@@ -1074,8 +1645,17 @@ Spr_Build:
     tst.w   d7
     bne     .s_more                 ; on in the slow walk
 .total:
+    cmpi.w  #SPR_OBJ_MAX_ON, SPR_B_TOTAL    ; but for the ship's places: on to its priority
+    blo     .s_more
     bset    #7, SPR_B_DROP          ; the total is kept: the rest is dropped
     bra     .walked
+.s_ship:                            ; the ship's priority: the places kept for it
+    move.w  #SPR_OBJ_MAX_ON, d1
+    sub.w   SPR_B_TOTAL, d1
+    bls     .s_chain
+    add.w   d1, d7
+    add.w   d1, SPR_B_TOTAL
+    bra     .s_chain
 .stop:                              ; XSP's cap reached: the walk ends here
     movea.l SPR_B_SP, sp
     tst.w   SPR_G_DROP
@@ -1115,7 +1695,9 @@ Spr_Build:
 ; the kept ones take their places in the rooms (none fills: no band holds fewer places than
 ; SPR_B_FREE), d7 = the total left. Spr_Charge: d1.w kept sprites from a3 take their places.
 ; Spr_Recorded: Z set when the priority SPR_B_BKT dropped some in the list before (its record in
-; SHIM_SPR_PREV is this list's to use). All keep every register but d7 (Spr_Guard).
+; SHIM_SPR_PREV is this list's to use). All keep every register but d7 (Spr_Guard). An index worked
+; out from an SCB3 word is the screen line's, so SPR_YTAB's whatever the list's table (Spr_Charge,
+; Spr_Cut, CAND).
 ; ------------------------------------------------------------------------------
 Spr_Guard:
     PROF_MARK 4
@@ -1134,13 +1716,20 @@ Spr_Guard:
     sub.w   d7, d1
 .all:
     bsr.s   Spr_Charge
+    cmpi.w  #4*SPR_SHIP_PRIO, SPR_B_BKT
+    bhi.s   .left
+    cmpi.w  #SPR_OBJ_MAX_ON, SPR_B_TOTAL    ; at the ship's priority or past it: no place kept back
+    bhs.s   .left
+    move.w  #SPR_OBJ_MAX_ON, SPR_B_TOTAL
+.left:
     move.w  SPR_B_TOTAL, d7
     sub.w   d1, d7
     move.l  (sp)+, d1
     rts
 
 Spr_Charge:
-    movem.l d0-d1/d6/a0, -(sp)
+    movem.l d0-d1/d6/a0/a5, -(sp)
+    lea     SPR_YTAB, a5
     lea     4*SPR_CAP(a3), a0       ; their SCB3 words
     bra.s   .test
 .kept:
@@ -1160,7 +1749,7 @@ Spr_Charge:
     subq.w  #1, 2(a4,d6.w)
 .test:
     dbra    d1, .kept
-    movem.l (sp)+, d0-d1/d6/a0
+    movem.l (sp)+, d0-d1/d6/a0/a5
     rts
 
 Spr_Recorded:
@@ -1251,11 +1840,15 @@ Spr_Record:
 ; the rooms as after the priority; SPR_B_DROP counts its drops. Keeps a2 and a4-a6.
 ; ------------------------------------------------------------------------------
 ; SCB3_IDX: d0 = a slot's SCB3 word ((496 - line) << 7 | 1) -> its SPR_YTAB index (Spr_Charge's)
-SCB3_IDX macro
+; (SCB3_LINE: the index / 4)
+SCB3_LINE macro
     lsr.w   #7, d0
     neg.w   d0
     andi.w  #$1FF, d0
     subq.w  #1, d0
+    endm
+SCB3_IDX macro
+    SCB3_LINE
     add.w   d0, d0
     add.w   d0, d0
     endm
@@ -1290,8 +1883,12 @@ Spr_Cut:
     move.l  (a0)+, (a1)+
     dbra    d1, .copy
 .walk1:
+    bsr     Ship_First
     bsr     Spr_PWalk               ; every candidate's words in its slot (no place taken yet)
+    move.l  a5, d4                  ; (the indices below: from the SCB3 words)
+    lea     SPR_YTAB, a5
     move.w  SPR_G_C, d3
+    bsr     Ships_Keep
     ; walk 2: those the list before dropped, in set order: a place in each band and the total
     movea.l SPR_G_A3, a1
     lea     4*SPR_CAP(a1), a1       ; the slots' SCB3 words: candidate c's at -2 - 2c
@@ -1304,6 +1901,8 @@ Spr_Cut:
     lsr.w   #3, d1
     btst    d2, (a6,d1.w)
     beq.s   .n2
+    btst    d2, -SPR_PREV_BYTES(a6,d1.w)
+    bne.s   .n2                     ; (Ships_Keep's: placed)
     move.w  d2, d0
     add.w   d0, d0
     neg.w   d0
@@ -1376,11 +1975,62 @@ Spr_Cut:
     addq.w  #1, d1
     cmpi.w  #SPR_PREV_BYTES, d1
     blo.s   .cb
+    movea.l d4, a5
     move.w  SPR_G_DROP, d0
     add.w   d0, SPR_B_DROP
     bra     Cut_Record              ; the record, for the list after (Spr_Cut3's)
 
-; CANDP: candidate SPR_G_C of Spr_PWalk (d0 its SPR_YTAB index): its words in its slot (\1:
+; Ship_First (Spr_Cut, Spr_Cut3; a6 = the dropped-before bits): in the ship's priority of a list in
+; LAYOUT_ON its first four, the ship's two or four, are tried with those dropped before, in set order, so before any other:
+; turns are for its shots
+Ship_First:
+    cmpi.w  #4*SPR_SHIP_PRIO, SPR_B_BKT
+    bne.s   .end
+    btst    #0, SHIM_BG_LAYOUT
+    beq.s   .end
+    ori.b   #(1<<SPR_SHIP_PIECES)-1, (a6)
+.end:
+    rts
+
+; Ships_Keep (Spr_Cut, after its walk 1: d3 the candidates; a5 = SPR_YTAB, a6 = the dropped-before bits):
+; in the ship's priority of a list in LAYOUT_ON every piece of either player's ship (by its tile, among the
+; first SPR_SHIP_RES) takes its places before any other: with two players the second ship drawn comes after
+; the first one's muzzle flashes, so past Ship_First's four. Marked kept, and tried (walk 3). Uses d0-d2/d6/a0,
+; d7 less the kept.
+Ships_Keep:
+    cmpi.w  #4*SPR_SHIP_PRIO, SPR_B_BKT
+    bne     .end
+    btst    #0, SHIM_BG_LAYOUT
+    beq     .end
+    movea.l SPR_G_A3, a0            ; candidate c's slot (going down)
+    moveq   #0, d2                  ; c
+    bra.s   .t
+.c:
+    move.w  -(a0), d0
+    subi.w  #SPR_TILE_BASE+SPR_SHIP_PT, d0
+    cmpi.w  #SPR_SHIP_PTS, d0
+    bhs.s   .n                      ; not a ship's
+    tst.w   d7
+    beq.s   .end                    ; the total is kept
+    move.w  4*SPR_CAP(a0), d0
+    SCB3_IDX
+    GUARD   .n
+    subq.w  #1, d7
+    move.w  d2, d1
+    lsr.w   #3, d1
+    bset    d2, (a6,d1.w)
+    bset    d2, -SPR_PREV_BYTES(a6,d1.w)
+.n:
+    addq.w  #1, d2
+    cmpi.w  #SPR_SHIP_RES, d2
+    bhs.s   .end
+.t:
+    cmp.w   d3, d2
+    blo.s   .c
+.end:
+    rts
+
+; CANDP: candidate SPR_G_C of Spr_PWalk (d0 its index in the table at a5): its words in its slot (\1:
 ; STORE1). Uses d0/d6.
 CANDP macro
     addq.w  #1, SPR_G_C
@@ -1390,6 +2040,7 @@ CANDP macro
 ; Spr_PWalk: walk 1 of Spr_Cut: the priority SPR_B_BKT from d5 of XSP's cap (d5 out: what is
 ; left); SPR_G_C: its candidates, each stored at -(a3) (SPR_G_A3 - 2 - 2c)
 Spr_PWalk:
+    movea.w -2(a5), a0
     clr.w   SPR_G_C
     move.w  SPR_B_BKT, d0
     lea     SHIM_SPR_HEADS, a1
@@ -1452,6 +2103,7 @@ Spr_Cut3:
     move.l  (a0)+, (a1)+
     dbra    d1, .copy
 .walk1:
+    bsr     Ship_First
     move.w  #1, SPR_G_PASS          ; numbers the candidates, tries those dropped before
     bsr     Spr_GWalk
     bsr     Spr_GRest               ; tries the others
@@ -1500,6 +2152,7 @@ GVIS macro
 ; Spr_GWalk: one walk of the priority SPR_B_BKT for Spr_Cut (SPR_G_PASS), from SPR_G_CAP of
 ; XSP's cap (d5 out: what is left). Candidates go to Spr_GSingle.
 Spr_GWalk:
+    movea.w -2(a5), a0
     move.w  SPR_G_CAP, d5
     clr.w   SPR_G_C
     move.w  SPR_B_BKT, d0
@@ -1525,7 +2178,7 @@ Spr_GWalk:
 .end:
     rts
 
-; CAND: candidate number SPR_G_C (d0 its SPR_YTAB index) in walk SPR_G_PASS: walks 1 and 2
+; CAND: candidate number SPR_G_C (d0 its index in the table at a5) in walk SPR_G_PASS: walks 1 and 2
 ; try to keep it (walk 1 those dropped before, walk 2 the others: a place in each band, the
 ; total), walk 3 stores the kept (\1: STORE1) and marks the dropped. Uses d0/d6.
 CAND macro
@@ -1536,7 +2189,8 @@ CAND macro
     move.w  d0, -(sp)
     cmpi.w  #3, SPR_G_PASS
     beq.s   .w3
-    lsr.w   #2, d0                  ; walk 1: its band index, for Spr_GRest
+    move.w  2(a5,d0.w), d0          ; walk 1: its SPR_YTAB index / 4, for Spr_GRest, from its
+    SCB3_LINE                       ; SCB3 word (a byte: SPR_YTAB_FULL's own index may not be)
     lea     SHIM_SPR_CIDX, a3
     move.b  d0, (a3,d6.w)
     movea.l SPR_G_A3, a3            ; (walk 1 stores nothing: a3 is the priority's start)
@@ -1594,6 +2248,8 @@ Spr_GRest:
     move.w  #SPR_CAND_MAX, d3
 .n:
     moveq   #0, d2                  ; c
+    move.l  a5, -(sp)
+    lea     SPR_YTAB, a5
     lea     SHIM_SPR_CIDX, a1
     bra.s   .test
 .c:
@@ -1616,12 +2272,15 @@ Spr_GRest:
     cmp.w   d3, d2
     blo.s   .c
 .end:
+    movea.l (sp)+, a5
     rts
 
 ; ------------------------------------------------------------------------------
 ; Spr_Avail: PB_AVAIL of the buffer at a6 (as built): per text row (14: field lines 112-127,
 ; 16: 128-143, at the list's view) the places left for text sprites: PB_LINE less the most
-; objects on one of its bands (the rooms before the list less after). Uses d0-d3/a0-a1.
+; objects on one of its bands (the rooms before the list less after). A squeezed list (FULL VIEW Task 5):
+; its two rows, lines 98-127, meet on lines 112-113, so both bytes are the fewest places of the two, one
+; count for all the text sprites (text.asm Text_Flush). Uses d0-d3/a0-a1.
 ; ------------------------------------------------------------------------------
 Spr_Avail:
     tst.w   SPR_B_SLOW              ; the fast walk never ended (the rooms are not charged):
@@ -1634,6 +2293,8 @@ Spr_Avail:
 .charged:
     lea     SHIM_SPR_ROOM0, a0
     lea     SHIM_SPR_ROOM, a1
+    tst.b   PB_FULL(a6)
+    bne.s   .full
     move.w  #TEXT_SPR_LINE_TOP+16, d0
     sub.w   PB_VIEW(a6), d0
     bsr.s   .row
@@ -1643,10 +2304,18 @@ Spr_Avail:
     bsr.s   .row
     move.b  d3, PB_AVAIL+1(a6)
     rts
-; d0 = the row's first screen line + 16 -> d3 = its places
+.full:
+    move.w  #TEXT_FULL_TOP+16, d0
+    move.w  #TEXT_FULL_END-1+16, d1
+    bsr.s   .lines
+    move.b  d3, PB_AVAIL(a6)
+    move.b  d3, PB_AVAIL+1(a6)
+    rts
+; d0 = the row's first screen line + 16 -> d3 = its places (.lines: d1 the last line + 16)
 .row:
     move.w  d0, d1
     addi.w  #15, d1
+.lines:
     lsr.w   #3, d0
     lsr.w   #3, d1
     add.w   d0, d0
@@ -1677,11 +2346,27 @@ XP      set     XP+1
 
 ; SPR_YTAB: per screen line + 15 (0-238: lines -15 to 223), the sprite's first 8-line band (the
 ; word offset of its room: SHIM_SPR_ROOM has 2 bands above the screen) | $8000 when it touches
-; three (not on an 8-line boundary), and its SCB3 word
+; three (not on an 8-line boundary), and its SCB3 word. The word before a table: its entries
+SPR_YLINE macro                     ; \1: the screen line + 16
+    dc.w    (((\1)>>3)*2)|((((\1)&7)!=0)<<15), ((-(\1))&$1FF)<<7|1
+    endm
+    dc.w    239
 SPR_YTAB:
 YL      set     -15
     rept    239
-    dc.w    (((YL+16)>>3)*2)|((((YL+16)&7)!=0)<<15), ((-(YL+16))&$1FF)<<7|1
+    SPR_YLINE YL+16
+YL      set     YL+1
+    endr
+
+; SPR_YTAB_FULL: the same per field line + 15 of a squeezed list (0-269: lines -15 to 254; 255 is a
+; line the shrink drops): the words of the screen line tools/fullview.py squeeze gives it, line - line
+; >> 3 (its 16 lines still take their places: two are the blank second tile's)
+SPR_YFULL       EQU 270
+    dc.w    SPR_YFULL
+SPR_YTAB_FULL:
+YL      set     1                          ; the field line + 16
+    rept    SPR_YFULL
+    SPR_YLINE YL-(YL>>3)+2
 YL      set     YL+1
     endr
 
@@ -1692,7 +2377,9 @@ YL      set     YL+1
 ; the two if both); the 2 bands above and 4 below the screen never fill. A row's text sprites:
 ; those shown now (SHIM_TEXT_SPR_MASK) or whose cell holds a glyph in the text model (shown
 ; once Text_Flush draws it; the rule is text.asm's); row 16 all ten during the last ship's
-; death (GAME OVER follows with no new list: Task 7). Uses d0-d4/a0-a1.
+; death (GAME OVER follows with no new list: Task 7). A squeezed list (PB_FULL; FULL VIEW Task 5): the two rows
+; are lines 98-113 and 112-127, and lines 112-113 hold both: every band of the two keeps the places of both
+; rows' text sprites together (one row is all that shows at a time in the game: nothing lost). Uses d0-d4/a0-a1.
 ; ------------------------------------------------------------------------------
 Spr_Rooms:
     moveq   #0, d2                  ; row 14's
@@ -1756,6 +2443,11 @@ Spr_Rooms:
 .text:
     move.b  d2, PB_TEXT(a6)
     move.b  d3, PB_TEXT+1(a6)
+    tst.b   PB_FULL(a6)
+    beq.s   .rows
+    add.w   d3, d2                  ; squeezed: both rows' on each
+    move.w  d2, d3
+.rows:
     move.w  d2, d0                  ; the fewest places a band has: SPR_LINE_OBJ less the
     cmp.w   d3, d0                  ; larger row's text sprites
     bhs.s   .max
@@ -1778,6 +2470,15 @@ Spr_Rooms:
     move.w  d0, (a0)+
     move.w  d0, (a0)+
     move.w  SHIM_VIEW_LAST, d4      ; the list's view (View_Build)
+    tst.b   PB_FULL(a6)
+    beq.s   .normal
+    move.w  #TEXT_FULL_TOP+16, d0
+    move.w  d2, d1
+    bsr.s   .row
+    move.w  #TEXT_FULL_END-16+16, d0
+    move.w  d3, d1
+    bra.s   .row
+.normal:
     move.w  #TEXT_SPR_LINE_TOP+16, d0       ; row 14's first line + 16 on the screen
     sub.w   d4, d0
     move.w  d2, d1
@@ -1881,7 +2582,10 @@ Spr_Images:
 ; Spr_Upload (VBlank, before Text_Flush): the buffer on display (SHIM_XSP_D), the image of this
 ; VBlank's phase, into VRAM unless that is what the last upload drew, or the buffer no longer holds
 ; the list shown (a later list is built in it: VRAM keeps what it holds); the list's view taken
-; for the background and the text (Bg_Take; the heads are Bg_Heads', after the blank routine).
+; for the background (SHIM_BG_VIEW; the heads are Bg_Heads', after the blank routine) and the text
+; (SHIM_VIEW: Text_Flush), and its mode (PB_FULL -> SHIM_FULL: FULL VIEW Task 3): the VBlank that puts a
+; list of the other mode into VRAM writes the objects' and the background's SCB2 before it (Spr_Mode). In LAYOUT_ON every list
+; has SPR_OBJ_MAX_ON objects at most, and only there is one squeezed: 162-353 are all the objects that change.
 ; Keeps every register.
 ; ------------------------------------------------------------------------------
 Spr_Upload:
@@ -1926,7 +2630,7 @@ Spr_Upload:
     beq     .keep
 .new:
     ; time enough before the display? Measured (v0.10): 321 sprites take 24 lines (13.4 a line;
-    ; 25 with Bg_Take and the heads: half a line, inside the margin); a hidden one 18 cycles (42
+    ; 25 with the views and the heads: half a line, inside the margin); a hidden one 18 cycles (42
     ; a line). Estimate shown * 5 / 64 + hidden / 32 + 3 lines (v0.10 added a new list's colour
     ; entries / 16, its per-list colours: v1.10's lists set none, the co-op plan's Task 2 removed
     ; them). v1.10 shows 256 object sprites at most (MODE 2's cap): the upload measured at most
@@ -1950,9 +2654,16 @@ Spr_Upload:
     bsr     Text_Left
     cmp.w   d2, d0
     blt     .keep                   ; too late: not this VBlank
-    move.w  PB_AVAIL(a1), SHIM_SPR_AVAIL    ; the text gate follows the list in VRAM
-    bsr     Bg_Take                 ; ... and the background its view (the heads: Bg_Heads, after
-                                    ; the blank routine)
+    move.b  PB_FULL(a1), d0
+    cmp.b   SHIM_FULL-SHIM_SPR_KEY(a0), d0
+    beq.s   .moded
+    bsr     Spr_Mode                ; squeezed after full size, or the other way
+    blt     .keep                   ; no lines for it: not this VBlank
+.moded:
+    move.w  PB_AVAIL(a1), SHIM_SPR_AVAIL    ; the text gate follows the list in VRAM ...
+    move.w  PB_VIEW(a1), d0
+    move.w  d0, SHIM_BG_VIEW        ; ... and the background and the text its view
+    move.w  d0, SHIM_VIEW
     move.l  d1, (a0)+
     move.l  (a2), (a0)+
     move.l  4(a2), (a0)
@@ -2038,4 +2749,35 @@ Spr_Copy:
     endr
 .end:
     dbra    d3, .loop
+    rts
+
+; ------------------------------------------------------------------------------
+; Spr_Mode (Spr_Upload: the list at a1 is of the other mode than the picture's): the SCB2 of the objects,
+; 192 words of 18 cycles, and of the background's heads and overlay sprites (Bg_Shrink), 5.7 lines
+; (SPR_MODE_LINES), and SHIM_FULL, if the upload (d2 lines) still fits after them, else nothing and lt.
+; Uses d0/d2/a5-a6.
+; ------------------------------------------------------------------------------
+SPR_MODE_LINES  EQU 6
+
+Spr_Mode:
+    bsr     Text_Left
+    subq.w  #SPR_MODE_LINES, d0
+    cmp.w   d2, d0
+    blt.s   .late
+    lea     REG_VRAMADDR, a5
+    lea     2(a5), a6
+    move.w  #1, 4(a5)
+    move.w  #VRAM_SCB2+SPR_OBJ_FIRST_ON, (a5)
+    move.w  #SCB2_NORMAL, d0
+    move.b  PB_FULL(a1), SHIM_FULL
+    beq.s   .size
+    move.w  #SCB2_FULL, d0
+.size:
+    move.w  #SPR_OBJ_MAX_ON-1, d2
+.shrink:
+    move.w  d0, (a6)
+    dbra    d2, .shrink
+    bsr     Bg_Shrink
+    moveq   #0, d0                  ; (ge)
+.late:
     rts
