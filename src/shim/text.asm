@@ -1028,6 +1028,7 @@ Text_Flush:
 .sproom:
     bsr     Text_SView              ; d0, and a1 the cells' table
 .sprall:
+    clr.w   SHIM_TEXT_WAIT          ; (a sprite held back for want of places is no wait for lines)
     clr.w   SHIM_TEXT_SPRDIRTY
     move.w  d0, SHIM_TEXT_SVIEW
     move.l  SHIM_SPR_SHOWN, SHIM_TEXT_SPRSEQ

@@ -675,17 +675,32 @@ Shim_VBlank:
     btst    #7, SHIM_FLASH+1        ; (FLASH_WAIT: a walk due -- the cells and the text wait this
     beq.s   .noflash                ; VBlank: the flash first, the user's ruling of 2026-11-19 on
                                     ; review I3; the HUD up to 4 frames late next to a flash, 6 to
+    cmpi.w  #TEXT_WAIT_TURN, SHIM_TEXT_WAIT     ; (the VBlank Spr_Upload gave the text: FULL VIEW Task 8)
+    beq.s   .flashtext
     tst.b   SHIM_TEXT_HUDANY        ; back-to-back ones) but a HUD cell of play waiting takes the lines the
     beq.s   .flashcut               ; walk leaves (FULL VIEW Task 5: Text_Room keeps FLASH_LAP_ROOM, a whole
     tst.w   SHIM_VIEW_PLAY          ; walk, off them; a blank with no new list has some 10 more). Ten digits
     beq.s   .flashcut               ; changed at once did not fit in the one free blank between two flashes,
+.flashtext:
     bsr     Text_Flush              ; and the rest came 8 to 11 frames late at an unlucky phase
     bra.s   .flashcut
 .noflash:
-    bsr     Bg_Flush                ; the background's cells: after the sprites, before the text and
+    bsr     Bg_Work                 ; the background's cells: after the sprites, before the text and
                                     ; the palette lap, which takes what is left (Task 8)
     bsr     Text_Flush
 .flashcut:
+    tst.b   SHIM_FULL               ; a squeezed picture: the VBlanks the text has waited (Spr_Upload gives it
+    beq.s   .nowait                 ; one after TEXT_WAIT_MAX)
+    tst.l   SHIM_TEXT_COLS
+    bne.s   .waits
+    tst.w   SHIM_TEXT_SPRDIRTY
+    bne.s   .waits
+    clr.w   SHIM_TEXT_WAIT
+    bra.s   .nowait
+.waits:
+    clr.b   SHIM_TEXT_WAIT          ; (TEXT_WAIT_TURN)
+    addq.w  #1, SHIM_TEXT_WAIT
+.nowait:
     COST_END SHIM_VBL_LINES
     tst.w   SHIM_XSP_ON
     beq.s   .noproc

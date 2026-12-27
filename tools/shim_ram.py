@@ -56,6 +56,7 @@ BLOCKS = [
     ("player 2's colours' walk (SHIM_COOP_SPR, SHIM_COOP_SPRL)", "SHIM_COOP_SPR", "SHIM_COOP_SPRL+2"),
     ("the stage clear's tally's players (SHIM_COOP_TKEY, SHIM_COOP_TALLY)", "SHIM_COOP_TKEY",
      "SHIM_COOP_TALLY+2"),
+    ("the text's wait with FULL VIEW on (SHIM_TEXT_WAIT)", "SHIM_TEXT_WAIT", "SHIM_TEXT_WAIT+2"),
     ("_ADPCMSNS's busy model", "SHIM_SE_BUSY", "SHIM_SE_END"),
     ("the BIOS layer's state", "SHIM_BIOS_MODE", "SHIM_BIOS_END"),
     ("the title hook's state", "SHIM_TITLE_STATE", "SHIM_TITLE_END"),

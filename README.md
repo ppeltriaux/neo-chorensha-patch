@@ -1,4 +1,4 @@
-# Neo-Chorensha 2026-12-27 (4cc8fe3)
+# Neo-Chorensha 2026-12-27 (5b7906c)
 
 Neo-Chorensha is Chorensha v1.10, the X68000 shooter by Famibe No Yosshin, on the Neo Geo: the
 original's own program runs on the Neo Geo's 68000, with its graphics, music and sound, the full
@@ -13,14 +13,17 @@ with WAVES, its endless mode), from that game's own disk image; they stay availa
 releases. Releases from v2.0 on, this one included, are for Chorensha v1.10 and need its disk
 image, not v0.10's.
 
-This repository is a patch: one command builds the game on your machine from your own copy of
-the original. It holds none of the game (see "What is in the patch").
+Chorensha v1.10 is a free download from its author's page:
+https://yosshin4004.github.io/x68k/crs68k/official/index.html
+This repository is a patch for it: one command builds the Neo Geo version on your machine from
+that download. The patch holds none of the game (see "What is in the patch").
 
 ## What you need
 
-- **Your own copy of the game:** the Chorensha v1.10 disk image, `CH68_110.xdf` (1,261,568 bytes,
-  SHA1 `2c0b275d1e27b87309e84c5ab05bcf6356f1affb`), as it is or in a zip, as distributed: an
-  emulator that has run it changes the file, and the build then refuses it (keep a clean copy).
+- **The game:** the Chorensha v1.10 disk image, `CH68_110.xdf` (1,261,568 bytes, SHA1
+  `2c0b275d1e27b87309e84c5ab05bcf6356f1affb`), free from the author's page (the link above), as it
+  is or in a zip, as downloaded: an emulator that has run it changes the file, and the build then
+  refuses it (keep a clean copy).
 - **The X68000 system ROMs:** `iplrom.dat` (SHA1 `0ed038ed2133b9f78c6e37256807424e0d927560`, the
   IPL ROM MAME 0.289's `x68000` boots) and `cgrom.dat` (786,432 bytes), in a folder or a zip.
   `iplrom.dat` is found by its contents whatever its name, `cgrom.dat` by its name in any case;
@@ -41,8 +44,9 @@ the original. It holds none of the game (see "What is in the patch").
 - **To play the game** (not to build it): a Neo Geo BIOS. In MAME, its `neogeo` set; on a MiSTer,
   the BIOS files the Neo Geo core's documents list.
 
-None of the game, the X68000 ROMs or the Neo Geo BIOS is included here, linked to, or sent on
-request.
+The game comes from its author's page, above. This project doesn't redistribute it, or a
+ready-made ROM of the port, because its author states no terms that allow it. The X68000 ROMs
+and the Neo Geo BIOS are not included or linked to.
 
 ## How to use it
 
@@ -100,11 +104,10 @@ Famibe No Yosshin or any rights holder. Chorensha's program and graphics are
 ©1995-1998 FAMIBE NO YOSSHIN, its music and sound ©1995-1998 LOSER KASHIWAGI, named here only to
 say which game the patch is for; the X68000 system ROMs are Sharp's, the Neo Geo and its BIOS
 SNK's, MAME its developers'. The patch is not the game and cannot run without it: it holds none
-of the game's program, graphics, music or sound and none of the system ROMs (see above), and you
-need your own lawfully obtained copy of the original. None are included here, none are linked
-to, and none are sent on request: please do not ask. The patch's own code is under the MIT
-licence (LICENSE), which grants nothing for anyone else's work. If you hold rights in Chorensha
-and object to this patch, write to dev@continuearcade.com and it will be taken down.
+of the game's program, graphics, music or sound and none of the system ROMs (see above). Get the
+game from its author's page; please don't ask here for a ready-made ROM. The patch's own code is
+under the MIT licence (LICENSE), which grants nothing for anyone else's work. If you hold rights
+in Chorensha and object to this patch, write to dev@continuearcade.com and it will be taken down.
 
 ## Contact
 

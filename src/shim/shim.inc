@@ -174,8 +174,12 @@ SHIM_COOP_SPRL    EQU SHIM_COOP_SPR+4      ; word: the list's lost count (SHIM_S
 SHIM_COOP_TKEY    EQU SHIM_COOP_SPRL+2     ; long: the tally SHIM_COOP_TALLY is about: its object's
                                            ; address (low word) : its serial (+$2A)
 SHIM_COOP_TALLY   EQU SHIM_COOP_TKEY+4     ; byte: COOP_T_* (bits 0 / 1: P1 / P2 joined or bought in
-                                           ; during it), then a byte unused
-RES_FREE0         EQU SHIM_COOP_TALLY+2                               ; $10E066
+                                           ; during it)
+SHIM_BG_COPY      EQU SHIM_COOP_TALLY+1    ; byte (not the co-op's: a spare one before): Bg_Copy's next
+                                           ; sprite, 0-63 (sprites.asm)
+SHIM_TEXT_WAIT    EQU SHIM_COOP_TALLY+2    ; word: VBlanks in a row that ended with text still to write, FULL VIEW
+                                           ; on (resume.asm Shim_VBlank): TEXT_WAIT_MAX hold the objects' upload
+RES_FREE0         EQU SHIM_TEXT_WAIT+2                                ; $10E068
 RES_FREE0_END     EQU $0010E0BA
 ; --- _ADPCMSNS's busy model (Plan 4 Task 6, iocs.asm, sound.asm Snd_Frames): game steps left ----
 SHIM_SE_BUSY      EQU $0010E0BA  ; word: game steps the effect channel still reads busy: _ADPCMOUT
@@ -214,7 +218,10 @@ SHIM_BG_LAYOUT    EQU $0010E0D0  ; word: the sprite numbers' layout (FULL VIEW T
                                  ; (LAYOUT_OFF / LAYOUT_ON), high byte the one asked for (Bg_Ask, at
                                  ; _VPAGE(0)), its bit 7 (LAYOUT_NEW_BIT) set from a change until the
                                  ; pages are drawn in it (Bg_Heads: no head shown before), its bit 1
-                                 ; (LAYOUT_MARK_BIT) from a request to the first mark taken after it;
+                                 ; (LAYOUT_MARK_BIT) from a request to the first mark taken after it,
+                                 ; its bits 2-4 the ending's switch to the pages' right halves in
+                                 ; LAYOUT_ON (LAYOUT_RIGHT_BIT: they show; LAYOUT_ARMED_BIT: the left
+                                 ; ones have; LAYOUT_COPY_BIT: Bg_Copy is on its way);
                                  ; the word 0: OFF in VRAM, nothing else asked for, no change to come.
                                  ; The resume's clear: OFF, as Bg_Init lays the sprites out
 SHIM_TITLE_COIN   EQU $0010E0D2  ; word: the menu's rows as the hook left them: 0 the menu (its
@@ -562,11 +569,10 @@ SPR_PIPE_BYTES    EQU SHIM_SPR_PIPE_END-SHIM_EXT_LO
 ; right: sprites.asm BG_P0_SPR), SPR_OBJ_FIRST .. SPR_OBJ_END - 1 the objects, TEXT_SPR_FIRST ..
 ; 380 the text (text.asm). The hardware draws at most 96 on a line, the higher numbers in front, and
 ; only the sprites 1-380 (SPR_HW_LAST): one above is never drawn, whatever its words say.
-; Those are LAYOUT_OFF's numbers. LAYOUT_ON (FULL VIEW Task 1, docs/notes/v110-fullview.md): each
-; chain is two half chains of 16 sprites of 16 tiles, so page 1's take 1-64, the overlay sprites
-; SPR_BG_OVL_ON (65) .. 97, page 0's 98-161, the objects SPR_OBJ_FIRST_ON (162) .. SPR_OBJ_END - 1:
-; 192 of them. The objects' end and the text's numbers are the same in both (objects are numbered down
-; from the end). SHIM_BG_LAYOUT names the one in VRAM; it changes only in Bg_Layout.
+; LAYOUT_ON (FULL VIEW, docs/notes/v110-fullview.md) has the same numbers, but a page's 32 sprites are the
+; two half chains (16 sprites of 16 tiles) of its one half that shows; the tiles of the other wait on the
+; sprites 381-444 (sprites.asm BG_PARK_SPR). SHIM_BG_LAYOUT names the one in VRAM; it changes only in
+; Bg_Layout.
 SPR_BG_FIRST      EQU 1
 SPR_BG_COUNT      EQU 64             ; the four chains (v1.10 Plan 3 Task 8: a page's two halves)
 SPR_BG_OVL_FIRST  EQU SPR_BG_FIRST+32
@@ -580,16 +586,15 @@ LAYOUT_OFF        EQU 0
 LAYOUT_ON         EQU 1
 LAYOUT_NEW_BIT    EQU 7              ; (of the high byte)
 LAYOUT_MARK_BIT   EQU 1              ; (of the high byte)
-SPR_BG_COUNT_ON   EQU 2*SPR_BG_COUNT                  ; 128: eight half chains of 16
-SPR_BG_OVL_ON     EQU SPR_BG_FIRST+SPR_BG_COUNT_ON/2  ; 65
-SPR_OBJ_FIRST_ON  EQU SPR_BG_FIRST+SPR_BG_COUNT_ON+SPR_BG_OVL_COUNT ; 162
-SPR_OBJ_MAX_ON    EQU SPR_OBJ_END-SPR_OBJ_FIRST_ON    ; 192: the most objects a list keeps
+LAYOUT_RIGHT_BIT  EQU 2              ; (of the high byte)
+LAYOUT_ARMED_BIT  EQU 3              ; (of the high byte)
+LAYOUT_COPY_BIT   EQU 4              ; (of the high byte)
 SPR_SHIP_PIECES   EQU 4              ; the most sprites the ship is made of (two, or four: xobj_set)
 SPR_SHIP_PT       EQU 524            ; the ships' pieces' first pattern (either player's), and how many
 SPR_SHIP_PTS      EQU 37
 SPR_SHIP_PRIO     EQU $3A            ; the priority of the ship (its first) and its shots, behind the
                                      ; bullets, beams, missiles and smoke of $3F-$3B
-SPR_SHIP_RES      EQU 32             ; a squeezed list: the most of the 192 kept for that priority
+SPR_SHIP_RES      EQU 32             ; the first of that priority's in which Ships_Keep looks for them
 SPR_LINE_MAX      EQU 96             ; the hardware's sprites per line
 SPR_LINE_BG       EQU 32             ; chain sprites on a line: one chain of each page (a half)
 SPR_LINE_OVL      EQU 5              ; overlay sprites on a line at most (map 0's bound: 3 of page
@@ -928,7 +933,8 @@ FAULT_WAIT_MASKED EQU $5741      ; "WA": a shim wait with VBlank masked by the c
 ;                    plan's Task 9)
 ;   $10E060-$10E065  the stage clear's tally's players (SHIM_COOP_TKEY, SHIM_COOP_TALLY: coop.asm, the
 ;                    co-op plan's Task 9b)
-;   $10E066-$10E0B9  free: RES_FREE0 (84 bytes; v0.10's SHIM_SND_FXPTR, v1.10 Plan 4 Task 6, less
+;   $10E066-$10E067  the text's wait with FULL VIEW on (SHIM_TEXT_WAIT: resume.asm)
+;   $10E068-$10E0B9  free: RES_FREE0 (82 bytes; v0.10's SHIM_SND_FXPTR, v1.10 Plan 4 Task 6, less
 ;                    what the co-op plan's Tasks 2, 4, 9 and 9b took)
 ;   $10E0BA-$10E0C3  _ADPCMSNS's busy model (SHIM_SE_BUSY .. SHIM_SE_SMPF: iocs.asm, sound.asm)
 ;   $10E0C4-$10E0CB  the BIOS layer's state (SHIM_BIOS_MODE .. SHIM_DEMO_LEFT: bios.asm)
@@ -990,7 +996,8 @@ RES_MEETS macro
     RES_MEETS SHIM_COOP_SPR+4, SHIM_COOP_SPRL
     RES_MEETS SHIM_COOP_SPRL+2, SHIM_COOP_TKEY
     RES_MEETS SHIM_COOP_TKEY+4, SHIM_COOP_TALLY
-    RES_MEETS SHIM_COOP_TALLY+2, RES_FREE0
+    RES_MEETS SHIM_COOP_TALLY+2, SHIM_TEXT_WAIT
+    RES_MEETS SHIM_TEXT_WAIT+2, RES_FREE0
     RES_MEETS RES_FREE0_END, SHIM_SE_BUSY
     RES_MEETS SHIM_SE_BUSY+2, SHIM_SE_SMP
     RES_MEETS SHIM_SE_SMP+4, SHIM_SE_STAT
