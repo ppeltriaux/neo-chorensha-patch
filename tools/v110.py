@@ -650,8 +650,12 @@ COOP = {
         # ending's; the hook (coop.asm Coop_Names) runs player 2's entry after player 1's
         "names_over": (0x3B16, 6, "jsr $132c.l"),
         "names_ending": (0x3E3A, 6, "jsr $132c.l"),
+        # (the user, 2026-12-29) the name entry's opening: the first string of the letter grid
+        # ($3C3B0) pushed, the print's address loaded; no rank: the grid and its cursor not drawn
+        # (coop.asm Names_Grid), the opening going on at $15C6
+        "names_grid": (0x157A, 6, "lea.l $30f8.l, a3"),
     },
-    "sites_sha1": "81b41fcf8219287e12f83613a8a334178bd64101",
+    "sites_sha1": "121bba8d5ff720aca82a460334c7363a26aeb287",
     "pass_calls": (0x3D10, 0x3D16, 0x3D22),   # the ship, the fire routine, the objects' loop
     "pass_between": 0x3D1C, "pass_cleared": 0x4A0C0,   # clr.w $4A0C0.l (a stage handler's counter,
                                               # $D2CE; +1 by two handlers): kept before the objects

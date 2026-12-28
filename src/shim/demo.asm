@@ -18,17 +18,41 @@
 ;     1, GV_DEMO_ON; START clears it, $3F9A) -- Demo_Title, the title hook's pass;
 ;   * the backstop (bios.asm SHIM_DEMO_LEFT, BIOS_DEMO_FRAMES after the resume).
 ; A coin: the BIOS ends it (DEMO_END, then SYSTEM_RETURN), or Bios_Title where the BIOS does not;
-; START: the title through a fresh title resume (bios.asm).
+; START: the title through a fresh title resume (bios.asm). The player's pad at the demo's title where
+; no credit is counted: the title, in place (Demo_Title).
 ; ==============================================================================
 
 ; ------------------------------------------------------------------------------
-; Demo_Title (Title_Hook, a pass of the demo's title loop): the loop entered again after the
-; demo's game (main's demo flag set) ends the demo; else nothing (the loop runs as the game's own:
-; no input, its idle count goes on to its ranking and DEMO.REP). Every register kept.
+; Demo_Title (Title_Hook, a pass of the demo's title loop; a1 the credits, -1 none counted): the loop
+; entered again after the demo's game (main's demo flag set) ends the demo. Before it, where no
+; credit is counted (the AES, Free Play: the whole menu on the screen), P1's stick or A-D makes this
+; title the player's, in place (the user, 2026-12-29: at power-on the cursor did not move before a
+; START): the state is a title resume's but for what Shim_Resume does by mode, done here -- the
+; settings kept (Keep_Restore), the pad the player's, USER_MODE 2. This pass has read nothing
+; pressed, so the press is the next pass's edge. Else nothing (the loop runs as the game's own: no
+; input, its idle count goes on to its ranking and DEMO.REP). Every register kept, but d7 (the idle
+; count, started again) as the title becomes the player's.
 ; ------------------------------------------------------------------------------
 Demo_Title:
     tst.w   GV_DEMO_ON
     bne     Bios_Return             ; the title again after its game: the demo is over
+    ifd     GRP_title
+    cmpa.w  #0, a1
+    bge.s   .out                    ; credits counted: INSERT COIN, a coin's or START's to leave
+    cmpi.b  #$FF, REG_P1CNT         ; (active low)
+    beq.s   .out
+    move.w  sr, -(sp)
+    ori.w   #$0700, sr              ; no VBlank (Bios_Frame's demo half, PLAYER_START) in between
+    movem.l d0-d1/a0-a1, -(sp)
+    bsr     Keep_Restore            ; (resume.asm)
+    movem.l (sp)+, d0-d1/a0-a1
+    clr.b   SHIM_COOP_PAD           ; _JOYGET's port 0: REG_P1CNT
+    move.w  #USER_REQ_TITLE, SHIM_BIOS_MODE
+    move.b  #USER_MODE_GAME, BIOS_USER_MODE
+    moveq   #1, d7
+    move.w  (sp)+, sr
+.out:
+    endif
     rts
 
 ; ------------------------------------------------------------------------------

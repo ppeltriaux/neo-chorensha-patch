@@ -1,4 +1,4 @@
-# Neo-Chorensha 2026-12-27 (5b7906c)
+# Neo-Chorensha 2026-12-29 (9b60ddf)
 
 Neo-Chorensha is Chorensha v1.10, the X68000 shooter by Famibe No Yosshin, on the Neo Geo: the
 original's own program runs on the Neo Geo's 68000, with its graphics, music and sound, the full
@@ -71,7 +71,7 @@ Your files are only read. Every input is checked first, and a wrong or missing o
 of them at once). The build replaces no file of yours: if the `-o` folder already holds a
 `lastblad.zip` or a `neo-chorensha.neo` that is not this patch's own output (MAME's real
 `lastblad` set, say), it stops before writing anything; choose another folder or move that file.
-A `neo-chorensha.neo` there from releases v1.0 to v1.2 (the v0.10 port, with WAVES from v1.1) is
+A `neo-chorensha.neo` there from an earlier release (v1.0 to v1.2, the v0.10 port, included) is
 this patch's own output and is replaced by this one: move it first to keep it. Every file written
 is checked against the SHA1 of the tested build's, so what you get is byte for byte the game that
 was tested; a file that differs is renamed `NAME.mismatch` (not for play) and the message says

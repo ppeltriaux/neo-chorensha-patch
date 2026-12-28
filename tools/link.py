@@ -529,6 +529,9 @@ GAME_HOOKS = {
     _COOP_SITES["names_ending"][0]: (6, "Coop_Names",
              "the ending's name entry (the stage -1): jsr $132C.l -> jsr (Coop_Names).l, as the game "
              "over's"),
+    _COOP_SITES["names_grid"][0]: (6, "Names_Grid",
+             "the name entry's opening: lea $30F8.l,a3 (the string print) -> jsr (Names_Grid).l: the "
+             "lea, rts; with no rank (-$A8(a6) -1) on to $15C6, past the letters and their cursor"),
 }
 # The game's code edits that go with them (two-player plan ruling R5): at -> (new, why), as
 # IO_CODE.
@@ -655,7 +658,7 @@ TABLE_SHA1 = {
     "title_hook": "f045e0e517d1d41371d410098e8ec65f098df756",    # Title_Hook's four sites (Task 2),
                                                                   # Config_Hook's four (Task 3),
                                                                   # kakushi's gate and labels (Task 4)
-    "game_hook": "81b41fcf8219287e12f83613a8a334178bd64101",    # v110.COOP["sites_sha1"] (the co-op
+    "game_hook": "121bba8d5ff720aca82a460334c7363a26aeb287",    # v110.COOP["sites_sha1"] (the co-op
                                                                   # plan's Task 2; the item, Task 6;
                                                                   # the ending, Task 7 fix round 1;
                                                                   # the name entry's two calls, Task 11)
@@ -1882,8 +1885,9 @@ def link(img, meta, snap, mem, below, lay, inv, xsp_text=XSP_TEXT, game_dir=None
             raise LinkError("game_hook $%X: %s is not %s" % (
                 at, old.hex(), "one instruction" if n == 6 else "whole instructions"))
         op = struct.unpack_from(">H", old)[0]
-        if n == 6 and not (op == JSR_L or (op >> 12 in (1, 2, 3) and op & 0x3F == 0x39)):
-            raise LinkError("game_hook $%X: %s %s is not jsr abs.l or a move from abs.l" % (
+        if n == 6 and not (op == JSR_L or (op >> 12 in (1, 2, 3) and op & 0x3F == 0x39)
+                           or op & 0xF1FF == 0x41F9):
+            raise LinkError("game_hook $%X: %s %s is not jsr abs.l, a move from abs.l or lea abs.l" % (
                 at, ins[0].mnemonic, ins[0].op_str))
         if n == 4:
             slot = GHOOK_JT + 6 * glabels.index(label)

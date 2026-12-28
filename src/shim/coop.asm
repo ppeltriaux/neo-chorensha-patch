@@ -2398,6 +2398,7 @@ Coop_Names:
     bclr    #COOP_PAD_P2_BIT, SHIM_COOP_PAD
 .done:
     rts
+
 ; Coop_Hi2 (Task 12; the plan's Task 11 review M2, the controller's ruling): the HUD's HI (GV_SCORE_HI)
 ; raised past player 2's score by player 1's rule -- $2336's tail (COOP_HI_RAISE): signed, above the HI
 ; only, then printed at its place -- wherever player 2's score_add is flushed (Coop_Pass_2P, Coop_Out,
@@ -2427,6 +2428,26 @@ Coop_Ranks:
 .yes:
     moveq   #1, d1                  ; not Z: a rank
     rts
+
+; Names_Grid (the user, 2026-12-29; jsr for the name entry's `lea $30F8.l,a3` at $157A, one player or
+; two): the routine's opening has the letter grid's first string, y and x pushed. A rank: the lea,
+; the opening as it is. No rank (-$A8(a6) -1: the table alone, no letter taken): the original drew
+; the letters and a cursor that never moves, which read as a name entry that does not answer the
+; stick; they are not drawn, the opening going on at $15C6 with the stack (the six longs its
+; `lea $18(a7),a7` at $1614 drops) and a3 as the drawing leaves them. Its passes with no rank never
+; draw them again ($1684).
+NAMES_PRINT     EQU GAME_ROM+$30F8  ; the string print
+NAMES_CHAR      EQU GAME_ROM+$2F06A ; one character (a3 from $159E)
+NAMES_DRAWN     EQU GAME_ROM+$15C6  ; past the grid, its ED and its cursor
+Names_Grid:
+    lea     (NAMES_PRINT).l, a3
+    cmpi.w  #-1, -$A8(a6)
+    beq.s   .none
+    rts
+.none:
+    lea     (NAMES_CHAR).l, a3
+    lea     4+12-24(sp), sp         ; the return address dropped, three longs pushed: 24 bytes
+    jmp     (NAMES_DRAWN).l
 
 ; Coop_P2Key (Coop_Blink's MVS path, every frame no blink is due -- in play GV_FRAME moves each step,
 ; so a press is read within two steps; at the title, where it may stand on a due frame, title.asm
